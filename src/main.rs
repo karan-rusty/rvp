@@ -53,7 +53,10 @@ fn main() {
     let width = track.width() as usize;
     let height = track.height() as usize;
     let count = mp4.sample_count(video_id).unwrap();
-    let (tx, rx) = std::sync::mpsc::channel();
+    let event_loop = winit::event_loop::EventLoop::with_user_event()
+        .build()
+        .unwrap();
+    let proxy = event_loop.create_proxy();
     std::thread::spawn(move || {
         let start = std::time::Instant::now();
         let mut buffer = vec![0u32; width * height];
@@ -70,7 +73,9 @@ fn main() {
                     | (rgb[p * 3 + 1] as u32) << 8
                     | rgb[p * 3 + 2] as u32;
             }
-            tx.send(buffer.clone()).unwrap();
+            if proxy.send_event(buffer.clone()).is_err() {
+                break;
+            }
             // wait unti it's time to show this frame
             let pts = sample.start_time as f64 / timescale as f64;
             let now = start.elapsed().as_secs_f64();
@@ -80,5 +85,5 @@ fn main() {
         }
         println!("decoded {} frames in {:?}", count, start.elapsed());
     });
-    window::run(rx, width, height);
+    window::run(event_loop, width, height, path.clone());
 }

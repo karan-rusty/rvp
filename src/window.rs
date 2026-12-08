@@ -1,27 +1,30 @@
 use std::num::NonZeroU32;
 use std::rc::Rc;
-use std::sync::mpsc::Receiver;
 use winit::application::ApplicationHandler;
-use winit::event::WindowEvent;
+use winit::event::{ElementState, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
+use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowId};
 
 struct App {
     window: Option<Rc<Window>>,
     surface: Option<softbuffer::Surface<Rc<Window>, Rc<Window>>>,
-    frames: Receiver<Vec<u32>>,
     current: Vec<u32>,
     width: usize,
     height: usize,
+    title: String,
 }
 
-impl ApplicationHandler for App {
+// the video thread sends frames as user events
+impl ApplicationHandler<Vec<u32>> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        let window = Rc::new(
-            event_loop
-                .create_window(Window::default_attributes())
-                .unwrap(),
-        );
+        let attrs = Window::default_attributes()
+            .with_title(&self.title)
+            .with_inner_size(winit::dpi::PhysicalSize::new(
+                self.width as f32,
+                self.height as f32,
+            ));
+        let window = Rc::new(event_loop.create_window(attrs).unwrap());
         let context = softbuffer::Context::new(window.clone()).unwrap();
         self.surface = Some(softbuffer::Surface::new(&context, window.clone()).unwrap());
         self.window = Some(window);
@@ -30,6 +33,13 @@ impl ApplicationHandler for App {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                match event.logical_key {
+                    Key::Named(NamedKey::Escape) => event_loop.exit(),
+                    Key::Character(c) if c == "q" => event_loop.exit(),
+                    _ => {}
+                }
+            }
             WindowEvent::RedrawRequested => {
                 let size = self.window.as_ref().unwrap().inner_size();
                 let surface = self.surface.as_mut().unwrap();
@@ -51,24 +61,21 @@ impl ApplicationHandler for App {
         }
     }
 
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
-        if let Ok(frame) = self.frames.try_recv() {
-            self.current = frame;
-            self.window.as_ref().unwrap().request_redraw();
-        }
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, frame: Vec<u32>) {
+        self.current = frame;
+        self.window.as_ref().unwrap().request_redraw();
     }
 }
 
-pub fn run(frames: Receiver<Vec<u32>>, width: usize, height: usize) {
-    let event_loop = EventLoop::new().unwrap();
+pub fn run(event_loop: EventLoop<Vec<u32>>, width: usize, height: usize, title: String) {
     let current = vec![0; width * height];
     let mut app = App {
         window: None,
         surface: None,
-        frames,
         current,
         width,
         height,
+        title,
     };
     event_loop.run_app(&mut app).unwrap();
 }
