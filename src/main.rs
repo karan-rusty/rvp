@@ -34,7 +34,7 @@ fn main() {
     }
 
     let audio_out = rodio::DeviceSinkBuilder::open_default_sink().unwrap();
-    let player = rodio::Player::connect_new(audio_out.mixer());
+    let player = std::sync::Arc::new(rodio::Player::connect_new(audio_out.mixer()));
     player.append(rodio::Decoder::try_from(fs::File::open(path).unwrap()).unwrap());
 
     let mut decoder = openh264::decoder::Decoder::new().unwrap();
@@ -57,6 +57,7 @@ fn main() {
         .build()
         .unwrap();
     let proxy = event_loop.create_proxy();
+    let clock = player.clone();
     std::thread::spawn(move || {
         let start = std::time::Instant::now();
         let mut buffer = vec![0u32; width * height];
@@ -73,17 +74,16 @@ fn main() {
                     | (rgb[p * 3 + 1] as u32) << 8
                     | rgb[p * 3 + 2] as u32;
             }
-            if proxy.send_event(buffer.clone()).is_err() {
-                break;
-            }
             // wait unti it's time to show this frame
             let pts = sample.start_time as f64 / timescale as f64;
-            let now = start.elapsed().as_secs_f64();
-            if pts > now {
-                std::thread::sleep(std::time::Duration::from_secs_f64(pts - now));
+            while clock.get_pos().as_secs_f64() < pts {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            if proxy.send_event(buffer.clone()).is_err() {
+                break; // window is gone
             }
         }
         println!("decoded {} frames in {:?}", count, start.elapsed());
     });
-    window::run(event_loop, width, height, path.clone());
+    window::run(event_loop, width, height, path.clone(), player);
 }

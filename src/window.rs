@@ -13,6 +13,7 @@ struct App {
     width: usize,
     height: usize,
     title: String,
+    player: std::sync::Arc<rodio::Player>,
 }
 
 // the video thread sends frames as user events
@@ -37,6 +38,21 @@ impl ApplicationHandler<Vec<u32>> for App {
                 match event.logical_key {
                     Key::Named(NamedKey::Escape) => event_loop.exit(),
                     Key::Character(c) if c == "q" => event_loop.exit(),
+                    Key::Named(NamedKey::Space) => {
+                        if self.player.is_paused() {
+                            self.player.play();
+                        } else {
+                            self.player.pause();
+                        }
+                    }
+                    Key::Named(NamedKey::ArrowUp) => {
+                        self.player
+                            .set_volume((self.player.volume() + 0.1).min(1.0));
+                    }
+                    Key::Named(NamedKey::ArrowDown) => {
+                        self.player
+                            .set_volume((self.player.volume() - 0.1).max(0.0));
+                    }
                     _ => {}
                 }
             }
@@ -67,7 +83,13 @@ impl ApplicationHandler<Vec<u32>> for App {
     }
 }
 
-pub fn run(event_loop: EventLoop<Vec<u32>>, width: usize, height: usize, title: String) {
+pub fn run(
+    event_loop: EventLoop<Vec<u32>>,
+    width: usize,
+    height: usize,
+    title: String,
+    player: std::sync::Arc<rodio::Player>,
+) {
     let current = vec![0; width * height];
     let mut app = App {
         window: None,
@@ -76,6 +98,7 @@ pub fn run(event_loop: EventLoop<Vec<u32>>, width: usize, height: usize, title: 
         width,
         height,
         title,
+        player,
     };
     event_loop.run_app(&mut app).unwrap();
 }
