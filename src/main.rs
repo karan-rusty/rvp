@@ -31,6 +31,10 @@ fn print_boxes(data: &[u8], depth: usize) {
             };
             println!("duration: {} seconds", duration as f64 / timescale as f64);
         }
+        if typ == "stsd" {
+            let codec = String::from_utf8_lossy(&data[pos + 8 + 12..pos + 8 + 16]);
+            println!("{}codex: {}", "  ".repeat(depth), codec);
+        }
         if typ == "moov" || typ == "trak" || typ == "mdia" || typ == "minf" || typ == "stbl" {
             print_boxes(&data[pos + header..pos + size], depth + 1);
         }
