@@ -1,5 +1,7 @@
 use std::fs;
 
+mod window;
+
 use minifb::{Key, Window, WindowOptions};
 use openh264::formats::YUVSource;
 
@@ -18,6 +20,11 @@ fn to_annexb(data: &[u8]) -> Vec<u8> {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let path = &args[1];
+    if args.len() > 2 && args[2] == "winit" {
+        window::run();
+        return;
+    }
+
     let f = fs::File::open(path).unwrap();
     let size = f.metadata().unwrap().len();
     let mut mp4 = mp4::Mp4Reader::read_header(std::io::BufReader::new(f), size).unwrap();
@@ -30,6 +37,10 @@ fn main() {
             track.sample_count()
         );
     }
+
+    let audio_out = rodio::DeviceSinkBuilder::open_default_sink().unwrap();
+    let player = rodio::Player::connect_new(audio_out.mixer());
+    player.append(rodio::Decoder::try_from(fs::File::open(path).unwrap()).unwrap());
 
     let mut decoder = openh264::decoder::Decoder::new().unwrap();
     let track = mp4
