@@ -1,6 +1,5 @@
 use std::fs;
 
-mod ppm;
 use minifb::{Key, Window, WindowOptions};
 use openh264::formats::YUVSource;
 
@@ -72,27 +71,6 @@ fn main() {
         let now = start.elapsed().as_secs_f64();
         if pts > now {
             std::thread::sleep(std::time::Duration::from_secs_f64(pts - now));
-        }
-
-        if i % 100 == 0 {
-            let (w, h) = frame.dimensions();
-            let (ystride, ustride, vstride) = frame.strides();
-            let mut rgb = vec![0u8; w * h * 3];
-            for y in 0..h {
-                for x in 0..w {
-                    let l = frame.y()[y * ystride + x] as f32;
-                    // u and v are half size
-                    let u = frame.u()[(y / 2) * ustride + x / 2] as f32 - 128.0;
-                    let v = frame.v()[(y / 2) * vstride + x / 2] as f32 - 128.0;
-                    let r = l + 1.402 * v;
-                    let g = l - 0.344 * u - 0.714 * v;
-                    let b = l + 1.772 * u;
-                    rgb[(y * w + x) * 3] = r.clamp(0.0, 255.0) as u8;
-                    rgb[(y * w + x) * 3 + 1] = g.clamp(0.0, 255.0) as u8;
-                    rgb[(y * w + x) * 3 + 2] = b.clamp(0.0, 255.0) as u8;
-                }
-            }
-            ppm::save(&format!("frame_{}.ppm", i), w, h, &rgb);
         }
     }
     println!("decoded {} frames in {:?}", count, start.elapsed());
