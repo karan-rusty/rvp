@@ -2,7 +2,6 @@ use std::fs;
 
 mod window;
 
-use minifb::{Key, Window, WindowOptions};
 use openh264::formats::YUVSource;
 
 fn to_annexb(data: &[u8]) -> Vec<u8> {
@@ -20,10 +19,6 @@ fn to_annexb(data: &[u8]) -> Vec<u8> {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let path = &args[1];
-    if args.len() > 2 && args[2] == "winit" {
-        window::run();
-        return;
-    }
 
     let f = fs::File::open(path).unwrap();
     let size = f.metadata().unwrap().len();
@@ -58,31 +53,32 @@ fn main() {
     let width = track.width() as usize;
     let height = track.height() as usize;
     let count = mp4.sample_count(video_id).unwrap();
-    let start = std::time::Instant::now();
-    let mut window = Window::new(path, width, height, WindowOptions::default()).unwrap();
-    let mut buffer = vec![0u32; width * height];
-    let mut rgb = vec![0u8; width * height * 3];
-    for i in 1..=count {
-        if !window.is_open() || window.is_key_down(Key::Escape) {
-            break;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let start = std::time::Instant::now();
+        let mut buffer = vec![0u32; width * height];
+        let mut rgb = vec![0u8; width * height * 3];
+        for i in 1..=count {
+            let sample = mp4.read_sample(video_id, i).unwrap().unwrap();
+            let Ok(Some(frame)) = decoder.decode(&to_annexb(&sample.bytes)) else {
+                println!("no frame for sample {}", i);
+                continue;
+            };
+            frame.write_rgb8(&mut rgb);
+            for p in 0..width * height {
+                buffer[p] = (rgb[p * 3] as u32) << 16
+                    | (rgb[p * 3 + 1] as u32) << 8
+                    | rgb[p * 3 + 2] as u32;
+            }
+            tx.send(buffer.clone()).unwrap();
+            // wait unti it's time to show this frame
+            let pts = sample.start_time as f64 / timescale as f64;
+            let now = start.elapsed().as_secs_f64();
+            if pts > now {
+                std::thread::sleep(std::time::Duration::from_secs_f64(pts - now));
+            }
         }
-        let sample = mp4.read_sample(video_id, i).unwrap().unwrap();
-        let Ok(Some(frame)) = decoder.decode(&to_annexb(&sample.bytes)) else {
-            println!("no frame for sample {}", i);
-            continue;
-        };
-        frame.write_rgb8(&mut rgb);
-        for p in 0..width * height {
-            buffer[p] =
-                (rgb[p * 3] as u32) << 16 | (rgb[p * 3 + 1] as u32) << 8 | rgb[p * 3 + 2] as u32;
-        }
-        window.update_with_buffer(&buffer, width, height).unwrap();
-        // wait unti it's time to show this frame
-        let pts = sample.start_time as f64 / timescale as f64;
-        let now = start.elapsed().as_secs_f64();
-        if pts > now {
-            std::thread::sleep(std::time::Duration::from_secs_f64(pts - now));
-        }
-    }
-    println!("decoded {} frames in {:?}", count, start.elapsed());
+        println!("decoded {} frames in {:?}", count, start.elapsed());
+    });
+    window::run(rx, width, height);
 }
