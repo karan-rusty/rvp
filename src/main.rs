@@ -32,40 +32,40 @@ fn main() {
     }
 
     let mut decoder = openh264::decoder::Decoder::new().unwrap();
-    let track = mp4.tracks().get(&1).unwrap();
+    let track = mp4
+        .tracks()
+        .values()
+        .find(|t| t.media_type().unwrap() == mp4::MediaType::H264)
+        .unwrap();
+    let video_id = track.track_id();
     let mut header = vec![0, 0, 0, 1];
     header.extend_from_slice(track.sequence_parameter_set().unwrap());
     header.extend_from_slice(&[0, 0, 0, 1]);
     header.extend_from_slice(track.picture_parameter_set().unwrap());
     decoder.decode(&header).unwrap();
-    let count = mp4.sample_count(1).unwrap();
-    let timescale = mp4.tracks().get(&1).unwrap().timescale();
+    let timescale = track.timescale();
+    let width = track.width() as usize;
+    let height = track.height() as usize;
+    let count = mp4.sample_count(video_id).unwrap();
     let start = std::time::Instant::now();
-    let mut window = Window::new("player", 640, 360, WindowOptions::default()).unwrap();
-    let mut buffer = vec![0u32; 640 * 360];
+    let mut window = Window::new(path, width, height, WindowOptions::default()).unwrap();
+    let mut buffer = vec![0u32; width * height];
+    let mut rgb = vec![0u8; width * height * 3];
     for i in 1..=count {
         if !window.is_open() || window.is_key_down(Key::Escape) {
             break;
         }
-        let sample = mp4.read_sample(1, i).unwrap().unwrap();
+        let sample = mp4.read_sample(video_id, i).unwrap().unwrap();
         let Ok(Some(frame)) = decoder.decode(&to_annexb(&sample.bytes)) else {
             println!("no frame for sample {}", i);
             continue;
         };
-
-        let (ystride, ustride, vstride) = frame.strides();
-        for y in 0..360 {
-            for x in 0..640 {
-                let l = frame.y()[y * ystride + x] as f32;
-                let u = frame.u()[(y / 2) * ustride + x / 2] as f32 - 128.0;
-                let v = frame.v()[(y / 2) * vstride + x / 2] as f32 - 128.0;
-                let r = (l + 1.402 * v).clamp(0.0, 255.0) as u32;
-                let g = (l - 0.344 * u - 0.714 * v).clamp(0.0, 255.0) as u32;
-                let b = (l + 1.772 * u).clamp(0.0, 255.0) as u32;
-                buffer[y * 640 + x] = (r << 16) | (g << 8) | b;
-            }
+        frame.write_rgb8(&mut rgb);
+        for p in 0..width * height {
+            buffer[p] =
+                (rgb[p * 3] as u32) << 16 | (rgb[p * 3 + 1] as u32) << 8 | rgb[p * 3 + 2] as u32;
         }
-        window.update_with_buffer(&buffer, 640, 360).unwrap();
+        window.update_with_buffer(&buffer, width, height).unwrap();
         // wait unti it's time to show this frame
         let pts = sample.start_time as f64 / timescale as f64;
         let now = start.elapsed().as_secs_f64();

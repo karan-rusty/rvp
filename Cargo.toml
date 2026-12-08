@@ -3,7 +3,11 @@ name = "rvp"
 version = "0.1.0"
 edition = "2024"
 
+[profile.dev.package."*"]
+opt-level = 3
+
 [dependencies]
 mp4 = "0.14.0"
 openh264 = "0.9.10"
 minifb = "0.29.0"
+rodio = "0.23.0"
