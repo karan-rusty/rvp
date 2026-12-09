@@ -1,4 +1,4 @@
-// keep aspect ratio
+// switch from rodio to my own cpal output
 use std::fs;
 
 mod audio;
@@ -45,9 +45,8 @@ fn main() {
         );
     }
 
-    let audio_out = rodio::DeviceSinkBuilder::open_default_sink().unwrap();
-    let player = std::sync::Arc::new(rodio::Player::connect_new(audio_out.mixer()));
-    player.append(rodio::Decoder::try_from(fs::File::open(path).unwrap()).unwrap());
+    let (samples, rate, channels) = audio::decode_all(path);
+    let _stream = audio::start_output(samples, rate, channels);
 
     let mut decoder = openh264::decoder::Decoder::new().unwrap();
     let track = mp4
@@ -70,7 +69,6 @@ fn main() {
         .build()
         .unwrap();
     let proxy = event_loop.create_proxy();
-    let clock = player.clone();
 
     if let Ok(keys) = std::env::var("PLAYER_KEYS") {
         let proxy = event_loop.create_proxy();
@@ -97,7 +95,7 @@ fn main() {
         let mut catching_up = false;
         while i <= count {
             let sample = mp4.read_sample(video_id, i).unwrap().unwrap();
-            let now = clock.get_pos().as_secs_f64();
+            let now = audio::clock();
             let pts = sample.start_time as f64 / timescale as f64;
             if !catching_up && (now - pts).abs() > 1.0 {
                 i = ((now * fps) as u32 + 1).min(count);
@@ -122,8 +120,8 @@ fn main() {
             }
             // wait unti it's time to show this frame
             let mut seeked_back = false;
-            while clock.get_pos().as_secs_f64() < pts {
-                if clock.get_pos().as_secs_f64() < pts - 1.0 {
+            while audio::clock() < pts {
+                if audio::clock() < pts - 1.0 {
                     seeked_back = true;
                     break;
                 }
@@ -145,5 +143,5 @@ fn main() {
         }
         println!("decoded {} frames in {:?}", count, start.elapsed());
     });
-    window::run(event_loop, width, height, path.clone(), duration, player);
+    window::run(event_loop, width, height, path.clone(), duration);
 }

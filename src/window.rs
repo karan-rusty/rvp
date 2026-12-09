@@ -1,3 +1,4 @@
+use crate::audio;
 use std::num::NonZeroU32;
 use std::rc::Rc;
 use winit::application::ApplicationHandler;
@@ -30,27 +31,21 @@ struct App {
     height: usize,
     title: String,
     duration: f64,
-    player: std::sync::Arc<rodio::Player>,
 }
 
 impl App {
     fn on_key(&mut self, key: &str, event_loop: &ActiveEventLoop) {
-        let p = &self.player;
+        use std::sync::atomic::Ordering::Relaxed;
+        let vol = f32::from_bits(audio::VOLUME.load(Relaxed));
+        let five_spec = unsafe { 5 * audio::RATE as usize * audio::CHANNELS };
+        let pos = audio::POS.load(Relaxed);
         match key {
             "q" => event_loop.exit(),
-            "space" if p.is_paused() => p.play(),
-            "space" => p.pause(),
-            "up" => p.set_volume((p.volume() - 0.1).min(1.0)),
-            "down" => p.set_volume((p.volume() - 0.1).max(0.0)),
-            "right" => p
-                .try_seek(p.get_pos() + std::time::Duration::from_secs(5))
-                .unwrap(),
-            "left" => p
-                .try_seek(
-                    p.get_pos()
-                        .saturating_sub(std::time::Duration::from_secs(5)),
-                )
-                .unwrap(),
+            "space" => audio::PAUSED.store(!audio::PAUSED.load(Relaxed), Relaxed),
+            "up" => audio::VOLUME.store((vol + 0.1).min(1.0).to_bits(), Relaxed),
+            "down" => audio::VOLUME.store((vol - 0.1).max(0.0).to_bits(), Relaxed),
+            "right" => audio::POS.store(pos + five_spec, Relaxed),
+            "left" => audio::POS.store(pos.saturating_sub(five_spec), Relaxed),
             "f" => {
                 let window = self.window.as_ref().unwrap();
                 if window.fullscreen().is_some() {
@@ -146,7 +141,6 @@ pub fn run(
     height: usize,
     title: String,
     duration: f64,
-    player: std::sync::Arc<rodio::Player>,
 ) {
     let current = vec![0; width * height];
     let mut app = App {
@@ -158,7 +152,6 @@ pub fn run(
         height,
         title,
         duration,
-        player,
     };
     event_loop.run_app(&mut app).unwrap();
 }

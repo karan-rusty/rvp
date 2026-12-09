@@ -7,9 +7,9 @@ edition = "2024"
 opt-level = 3
 
 [dependencies]
+cpal = "0.18.2"
 mp4 = "0.14.0"
 openh264 = "0.9.10"
-rodio = "0.23.0"
 softbuffer = "0.4.8"
 winit = "0.30.13"
 symphonia = { version = "0.6.1", default-features = false, features = [
