@@ -16,12 +16,15 @@ pub fn clock() -> f64 {
     unsafe { POS.load(Ordering::Relaxed) as f64 / CHANNELS as f64 / RATE as f64 }
 }
 
-pub fn start_output(samples: Vec<f32>, rate: u32, channels: usize) -> cpal::Stream {
+pub fn start_output(samples: Vec<f32>, rate: u32, channels: usize) -> anyhow::Result<cpal::Stream> {
+    use anyhow::Context;
     unsafe {
         RATE = rate;
         CHANNELS = channels;
     }
-    let device = cpal::default_host().default_output_device().unwrap();
+    let device = cpal::default_host()
+        .default_output_device()
+        .context("no audio output device")?;
     let config = cpal::StreamConfig {
         channels: channels as u16,
         sample_rate: rate,
@@ -41,9 +44,9 @@ pub fn start_output(samples: Vec<f32>, rate: u32, channels: usize) -> cpal::Stre
     };
     let stream = device
         .build_output_stream(config, callback, |e| println!("audio error: {}", e), None)
-        .unwrap();
-    stream.play().unwrap();
-    stream
+        .context("cant open the sound card (no sound card? try --headless")?;
+    stream.play()?;
+    Ok(stream)
 }
 
 pub fn start_fake_output(len: usize, rate: u32, channels: usize) {
@@ -65,12 +68,18 @@ pub fn start_fake_output(len: usize, rate: u32, channels: usize) {
     });
 }
 
-pub fn decode_all(path: &str) -> (Vec<f32>, u32, usize) {
-    let mss = MediaSourceStream::new(Box::new(File::open(path).unwrap()), Default::default());
-    let mut format = symphonia::default::get_probe()
-        .probe(&Hint::new(), mss, Default::default(), Default::default())
-        .unwrap();
-    let track = format.default_track(TrackType::Audio).unwrap();
+pub fn decode_all(path: &str) -> anyhow::Result<(Vec<f32>, u32, usize)> {
+    use anyhow::Context;
+    let mss = MediaSourceStream::new(Box::new(File::open(path)?), Default::default());
+    let mut format = symphonia::default::get_probe().probe(
+        &Hint::new(),
+        mss,
+        Default::default(),
+        Default::default(),
+    )?;
+    let track = format
+        .default_track(TrackType::Audio)
+        .context("no audio track")?;
     let track_id = track.id;
     let params = track.codec_params.as_ref().unwrap().audio().unwrap();
     let mut decoder = symphonia::default::get_codecs()
@@ -81,16 +90,16 @@ pub fn decode_all(path: &str) -> (Vec<f32>, u32, usize) {
     let mut tmp: Vec<f32> = Vec::new();
     let mut rate = 0;
     let mut channels = 0;
-    while let Some(packet) = format.next_packet().unwrap() {
+    while let Some(packet) = format.next_packet()? {
         if packet.track_id != track_id {
             continue;
         }
-        let buf = decoder.decode(&packet).unwrap();
+        let buf = decoder.decode(&packet)?;
         rate = buf.spec().rate();
         channels = buf.spec().channels().count();
         tmp.resize(buf.samples_interleaved(), 0.0);
         buf.copy_to_slice_interleaved(&mut tmp);
         samples.extend_from_slice(&tmp);
     }
-    (samples, rate, channels)
+    Ok((samples, rate, channels))
 }

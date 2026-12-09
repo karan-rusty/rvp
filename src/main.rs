@@ -1,4 +1,5 @@
-// switch from rodio to my own cpal output
+// no sound card is an
+use anyhow::Context;
 use std::fs;
 
 mod audio;
@@ -17,13 +18,24 @@ fn to_annexb(data: &[u8]) -> Vec<u8> {
 }
 
 fn main() {
+    if let Err(e) = run() {
+        eprintln!("error: {:#}", e);
+        std::process::exit(1);
+    }
+}
+
+fn run() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
-    let path = &args[1];
+    let Some(path) = args.get(1) else {
+        eprintln!("usage: {} <file.mp4> [--headless]", args[0]);
+        std::process::exit(1);
+    };
     let headless = args.iter().any(|a| a == "--headless");
 
-    let f = fs::File::open(path).unwrap();
-    let size = f.metadata().unwrap().len();
-    let mp4 = mp4::Mp4Reader::read_header(std::io::BufReader::new(f), size).unwrap();
+    let f = fs::File::open(path).with_context(|| format!("cant open {}", path))?;
+    let size = f.metadata()?.len();
+    let mp4 =
+        mp4::Mp4Reader::read_header(std::io::BufReader::new(f), size).context("not a valid mp4")?;
     println!("duration {:?}", mp4.duration());
     for track in mp4.tracks().values() {
         println!(
@@ -34,36 +46,38 @@ fn main() {
         );
     }
 
-    let (samples, rate, channels) = audio::decode_all(path);
+    let (samples, rate, channels) = audio::decode_all(path)?;
     let mut _stream = None; // stops if drop
     if headless {
         audio::start_fake_output(samples.len(), rate, channels);
     } else {
-        _stream = Some(audio::start_output(samples, rate, channels));
+        _stream = Some(audio::start_output(samples, rate, channels)?);
     }
 
-    let mut decoder = openh264::decoder::Decoder::new().unwrap();
+    let mut decoder = openh264::decoder::Decoder::new()?;
     let track = mp4
         .tracks()
         .values()
-        .find(|t| t.media_type().unwrap() == mp4::MediaType::H264)
-        .unwrap();
+        .find(|t| matches!(t.media_type(), Ok(mp4::MediaType::H264)))
+        .context("no h264 video track in this file")?;
     let video_id = track.track_id();
     let mut header = vec![0, 0, 0, 1];
-    header.extend_from_slice(track.sequence_parameter_set().unwrap());
+    header.extend_from_slice(track.sequence_parameter_set()?);
     header.extend_from_slice(&[0, 0, 0, 1]);
-    header.extend_from_slice(track.picture_parameter_set().unwrap());
-    decoder.decode(&header).unwrap();
+    header.extend_from_slice(track.picture_parameter_set()?);
+    decoder
+        .decode(&header)
+        .context("decoder didnt like the sps/pps")?;
     let timescale = track.timescale();
     let width = track.width() as usize;
     let height = track.height() as usize;
-    let count = mp4.sample_count(video_id).unwrap();
+    let count = mp4.sample_count(video_id)?;
     let duration = mp4.duration().as_secs_f64();
     if headless {
         play_video(
             mp4, decoder, video_id, timescale, width, height, count, duration, None,
         );
-        return;
+        return Ok(());
     }
     let event_loop = winit::event_loop::EventLoop::with_user_event()
         .build()
@@ -100,6 +114,7 @@ fn main() {
         )
     });
     window::run(event_loop, width, height, path.clone(), duration);
+    Ok(())
 }
 
 fn play_video(
