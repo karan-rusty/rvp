@@ -6,18 +6,53 @@ use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowId};
 
+pub struct Frame {
+    pub pixels: Vec<u32>,
+    pub pts: f64,
+}
+
+fn fmt_time(secs: f64) -> String {
+    let s = secs as u64;
+    format!("{:02}:{:02}", s / 60, s % 60)
+}
+
 struct App {
     window: Option<Rc<Window>>,
     surface: Option<softbuffer::Surface<Rc<Window>, Rc<Window>>>,
     current: Vec<u32>,
+    pts: f64,
     width: usize,
     height: usize,
     title: String,
+    duration: f64,
     player: std::sync::Arc<rodio::Player>,
 }
 
+impl App {
+    fn on_key(&mut self, key: &str, event_loop: &ActiveEventLoop) {
+        let p = &self.player;
+        match key {
+            "q" => event_loop.exit(),
+            "space" if p.is_paused() => p.play(),
+            "space" => p.pause(),
+            "up" => p.set_volume((p.volume() - 0.1).min(1.0)),
+            "down" => p.set_volume((p.volume() - 0.1).max(0.0)),
+            "right" => p
+                .try_seek(p.get_pos() + std::time::Duration::from_secs(5))
+                .unwrap(),
+            "left" => p
+                .try_seek(
+                    p.get_pos()
+                        .saturating_sub(std::time::Duration::from_secs(5)),
+                )
+                .unwrap(),
+            _ => {}
+        }
+    }
+}
+
 // the video thread sends frames as user events
-impl ApplicationHandler<Vec<u32>> for App {
+impl ApplicationHandler<Frame> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         let attrs = Window::default_attributes()
             .with_title(&self.title)
@@ -35,26 +70,17 @@ impl ApplicationHandler<Vec<u32>> for App {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
-                match event.logical_key {
-                    Key::Named(NamedKey::Escape) => event_loop.exit(),
-                    Key::Character(c) if c == "q" => event_loop.exit(),
-                    Key::Named(NamedKey::Space) => {
-                        if self.player.is_paused() {
-                            self.player.play();
-                        } else {
-                            self.player.pause();
-                        }
-                    }
-                    Key::Named(NamedKey::ArrowUp) => {
-                        self.player
-                            .set_volume((self.player.volume() + 0.1).min(1.0));
-                    }
-                    Key::Named(NamedKey::ArrowDown) => {
-                        self.player
-                            .set_volume((self.player.volume() - 0.1).max(0.0));
-                    }
-                    _ => {}
-                }
+                let key = match event.logical_key {
+                    Key::Named(NamedKey::Escape) => "q".to_string(),
+                    Key::Named(NamedKey::Space) => "space".to_string(),
+                    Key::Named(NamedKey::ArrowUp) => "up".to_string(),
+                    Key::Named(NamedKey::ArrowDown) => "down".to_string(),
+                    Key::Named(NamedKey::ArrowRight) => "right".to_string(),
+                    Key::Named(NamedKey::ArrowLeft) => "left".to_string(),
+                    Key::Character(c) => c.to_string(),
+                    _ => return,
+                };
+                self.on_key(&key, event_loop);
             }
             WindowEvent::RedrawRequested => {
                 let size = self.window.as_ref().unwrap().inner_size();
@@ -77,17 +103,26 @@ impl ApplicationHandler<Vec<u32>> for App {
         }
     }
 
-    fn user_event(&mut self, _event_loop: &ActiveEventLoop, frame: Vec<u32>) {
-        self.current = frame;
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, frame: Frame) {
+        self.current = frame.pixels;
+        self.pts = frame.pts;
+        let title = format!(
+            "{} - {} / {}",
+            self.title,
+            fmt_time(self.pts),
+            fmt_time(self.duration)
+        );
+        self.window.as_ref().unwrap().set_title(&title);
         self.window.as_ref().unwrap().request_redraw();
     }
 }
 
 pub fn run(
-    event_loop: EventLoop<Vec<u32>>,
+    event_loop: EventLoop<Frame>,
     width: usize,
     height: usize,
     title: String,
+    duration: f64,
     player: std::sync::Arc<rodio::Player>,
 ) {
     let current = vec![0; width * height];
@@ -95,9 +130,11 @@ pub fn run(
         window: None,
         surface: None,
         current,
+        pts: 0.0,
         width,
         height,
         title,
+        duration,
         player,
     };
     event_loop.run_app(&mut app).unwrap();

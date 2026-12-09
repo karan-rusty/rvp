@@ -53,6 +53,7 @@ fn main() {
     let width = track.width() as usize;
     let height = track.height() as usize;
     let count = mp4.sample_count(video_id).unwrap();
+    let duration = mp4.duration().as_secs_f64();
     let event_loop = winit::event_loop::EventLoop::with_user_event()
         .build()
         .unwrap();
@@ -62,8 +63,16 @@ fn main() {
         let start = std::time::Instant::now();
         let mut buffer = vec![0u32; width * height];
         let mut rgb = vec![0u8; width * height * 3];
-        for i in 1..=count {
+        let fps = count as f64 / duration;
+        let mut i = 1;
+        while i <= count {
             let sample = mp4.read_sample(video_id, i).unwrap().unwrap();
+            let now = clock.get_pos().as_secs_f64();
+            let pts = sample.start_time as f64 / timescale as f64;
+            if (now - pts).abs() > 1.0 {
+                i = (now * fps) as u32 + 1;
+                continue;
+            }
             let Ok(Some(frame)) = decoder.decode(&to_annexb(&sample.bytes)) else {
                 println!("no frame for sample {}", i);
                 continue;
@@ -75,15 +84,20 @@ fn main() {
                     | rgb[p * 3 + 2] as u32;
             }
             // wait unti it's time to show this frame
-            let pts = sample.start_time as f64 / timescale as f64;
             while clock.get_pos().as_secs_f64() < pts {
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
-            if proxy.send_event(buffer.clone()).is_err() {
+            if proxy
+                .send_event(window::Frame {
+                    pixels: buffer.clone(),
+                    pts,
+                })
+                .is_err()
+            {
                 break; // window is gone
             }
         }
         println!("decoded {} frames in {:?}", count, start.elapsed());
     });
-    window::run(event_loop, width, height, path.clone(), player);
+    window::run(event_loop, width, height, path.clone(), duration, player);
 }
