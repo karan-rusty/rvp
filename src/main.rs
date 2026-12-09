@@ -59,19 +59,44 @@ fn main() {
         .unwrap();
     let proxy = event_loop.create_proxy();
     let clock = player.clone();
+
+    if let Ok(keys) = std::env::var("PLAYER_KEYS") {
+        let proxy = event_loop.create_proxy();
+        std::thread::spawn(move || {
+            let start = std::time::Instant::now();
+            for item in keys.split(';') {
+                let (t, key) = item.split_once(':').unwrap();
+                let t: f64 = t.parse().unwrap();
+                std::thread::sleep(
+                    std::time::Duration::from_secs_f64(t).saturating_sub(start.elapsed()),
+                );
+                proxy
+                    .send_event(window::UserEvent::Key(key.to_string()))
+                    .ok();
+            }
+        });
+    }
     std::thread::spawn(move || {
         let start = std::time::Instant::now();
         let mut buffer = vec![0u32; width * height];
         let mut rgb = vec![0u8; width * height * 3];
         let fps = count as f64 / duration;
         let mut i = 1;
+        let mut catching_up = false;
         while i <= count {
             let sample = mp4.read_sample(video_id, i).unwrap().unwrap();
             let now = clock.get_pos().as_secs_f64();
             let pts = sample.start_time as f64 / timescale as f64;
-            if (now - pts).abs() > 1.0 {
-                i = (now * fps) as u32 + 1;
+            if !catching_up && (now - pts).abs() > 1.0 {
+                i = ((now * fps) as u32 + 1).min(count);
+                while i > 1 && !mp4.read_sample(video_id, i).unwrap().unwrap().is_sync {
+                    i -= i;
+                }
+                catching_up = true;
                 continue;
+            }
+            if pts >= now {
+                catching_up = false;
             }
             let Ok(Some(frame)) = decoder.decode(&to_annexb(&sample.bytes)) else {
                 println!("no frame for sample {}", i);
@@ -84,14 +109,23 @@ fn main() {
                     | rgb[p * 3 + 2] as u32;
             }
             // wait unti it's time to show this frame
+            let mut seeked_back = false;
             while clock.get_pos().as_secs_f64() < pts {
+                if clock.get_pos().as_secs_f64() < pts - 1.0 {
+                    seeked_back = true;
+                    break;
+                }
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
+            if seeked_back {
+                i -= 1;
+                continue;
+            }
             if proxy
-                .send_event(window::Frame {
+                .send_event(window::UserEvent::Frame(window::Frame {
                     pixels: buffer.clone(),
                     pts,
-                })
+                }))
                 .is_err()
             {
                 break; // window is gone

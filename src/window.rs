@@ -11,6 +11,11 @@ pub struct Frame {
     pub pts: f64,
 }
 
+pub enum UserEvent {
+    Frame(Frame),
+    Key(String),
+}
+
 fn fmt_time(secs: f64) -> String {
     let s = secs as u64;
     format!("{:02}:{:02}", s / 60, s % 60)
@@ -46,13 +51,21 @@ impl App {
                         .saturating_sub(std::time::Duration::from_secs(5)),
                 )
                 .unwrap(),
+            "f" => {
+                let window = self.window.as_ref().unwrap();
+                if window.fullscreen().is_some() {
+                    window.set_fullscreen(None);
+                } else {
+                    window.set_fullscreen(Some(winit::window::Fullscreen::Borderless(None)));
+                }
+            }
             _ => {}
         }
     }
 }
 
 // the video thread sends frames as user events
-impl ApplicationHandler<Frame> for App {
+impl ApplicationHandler<UserEvent> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         let attrs = Window::default_attributes()
             .with_title(&self.title)
@@ -90,12 +103,13 @@ impl ApplicationHandler<Frame> for App {
                 surface.resize(w, h).unwrap();
                 let mut buf = surface.buffer_mut().unwrap();
                 buf.fill(0);
-                let rows = self.height.min(size.height as usize);
-                let cols = self.width.min(size.width as usize);
-                for y in 0..rows {
-                    let dst = y * size.width as usize;
-                    buf[dst..dst + cols]
-                        .copy_from_slice(&self.current[y * self.width..y * self.width + cols]);
+                let (ww, wh) = (size.width as usize, size.height as usize);
+                for y in 0..wh {
+                    for x in 0..ww {
+                        let vx = x * self.width / ww;
+                        let vy = y * self.height / wh;
+                        buf[y * ww + x] = self.current[vy * self.width + vx];
+                    }
                 }
                 buf.present().unwrap();
             }
@@ -103,7 +117,11 @@ impl ApplicationHandler<Frame> for App {
         }
     }
 
-    fn user_event(&mut self, _event_loop: &ActiveEventLoop, frame: Frame) {
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
+        let frame = match event {
+            UserEvent::Frame(f) => f,
+            UserEvent::Key(k) => return self.on_key(&k, event_loop),
+        };
         self.current = frame.pixels;
         self.pts = frame.pts;
         let title = format!(
@@ -118,7 +136,7 @@ impl ApplicationHandler<Frame> for App {
 }
 
 pub fn run(
-    event_loop: EventLoop<Frame>,
+    event_loop: EventLoop<UserEvent>,
     width: usize,
     height: usize,
     title: String,
