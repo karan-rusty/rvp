@@ -104,11 +104,16 @@ impl ApplicationHandler<UserEvent> for App {
                 let mut buf = surface.buffer_mut().unwrap();
                 buf.fill(0);
                 let (ww, wh) = (size.width as usize, size.height as usize);
-                for y in 0..wh {
-                    for x in 0..ww {
-                        let vx = x * self.width / ww;
-                        let vy = y * self.height / wh;
-                        buf[y * ww + x] = self.current[vy * self.width + vx];
+                let scale = (ww as f64 / self.width as f64).min(wh as f64 / self.height as f64);
+                let dw = (self.width as f64 * scale) as usize;
+                let dh = (self.height as f64 * scale) as usize;
+                let ox = (ww - dw) / 2;
+                let oy = (wh - dh) / 2;
+                for y in 0..dh {
+                    for x in 0..dw {
+                        let vx = x * self.width / dw;
+                        let vy = y * self.height / dh;
+                        buf[(y + oy) * ww + x + ox] = self.current[vy * self.width + vx];
                     }
                 }
                 buf.present().unwrap();

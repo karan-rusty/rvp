@@ -1,5 +1,7 @@
+// keep aspect ratio
 use std::fs;
 
+mod audio;
 mod window;
 
 use openh264::formats::YUVSource;
@@ -19,6 +21,16 @@ fn to_annexb(data: &[u8]) -> Vec<u8> {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let path = &args[1];
+    if args.iter().any(|a| a == "--headless") {
+        let (samples, rate, channels) = audio::decode_all(path);
+        println!(
+            "{} samples, {} hz, {} channels",
+            samples.len(),
+            rate,
+            channels
+        );
+        return;
+    }
 
     let f = fs::File::open(path).unwrap();
     let size = f.metadata().unwrap().len();
