@@ -4,8 +4,6 @@ use std::fs;
 mod audio;
 mod window;
 
-use openh264::formats::YUVSource;
-
 fn to_annexb(data: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     let mut i = 0;
@@ -21,20 +19,11 @@ fn to_annexb(data: &[u8]) -> Vec<u8> {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let path = &args[1];
-    if args.iter().any(|a| a == "--headless") {
-        let (samples, rate, channels) = audio::decode_all(path);
-        println!(
-            "{} samples, {} hz, {} channels",
-            samples.len(),
-            rate,
-            channels
-        );
-        return;
-    }
+    let headless = args.iter().any(|a| a == "--headless");
 
     let f = fs::File::open(path).unwrap();
     let size = f.metadata().unwrap().len();
-    let mut mp4 = mp4::Mp4Reader::read_header(std::io::BufReader::new(f), size).unwrap();
+    let mp4 = mp4::Mp4Reader::read_header(std::io::BufReader::new(f), size).unwrap();
     println!("duration {:?}", mp4.duration());
     for track in mp4.tracks().values() {
         println!(
@@ -46,7 +35,12 @@ fn main() {
     }
 
     let (samples, rate, channels) = audio::decode_all(path);
-    let _stream = audio::start_output(samples, rate, channels);
+    let mut _stream = None; // stops if drop
+    if headless {
+        audio::start_fake_output(samples.len(), rate, channels);
+    } else {
+        _stream = Some(audio::start_output(samples, rate, channels));
+    }
 
     let mut decoder = openh264::decoder::Decoder::new().unwrap();
     let track = mp4
@@ -65,6 +59,12 @@ fn main() {
     let height = track.height() as usize;
     let count = mp4.sample_count(video_id).unwrap();
     let duration = mp4.duration().as_secs_f64();
+    if headless {
+        play_video(
+            mp4, decoder, video_id, timescale, width, height, count, duration, None,
+        );
+        return;
+    }
     let event_loop = winit::event_loop::EventLoop::with_user_event()
         .build()
         .unwrap();
@@ -87,50 +87,78 @@ fn main() {
         });
     }
     std::thread::spawn(move || {
-        let start = std::time::Instant::now();
-        let mut buffer = vec![0u32; width * height];
-        let mut rgb = vec![0u8; width * height * 3];
-        let fps = count as f64 / duration;
-        let mut i = 1;
-        let mut catching_up = false;
-        while i <= count {
-            let sample = mp4.read_sample(video_id, i).unwrap().unwrap();
-            let now = audio::clock();
-            let pts = sample.start_time as f64 / timescale as f64;
-            if !catching_up && (now - pts).abs() > 1.0 {
-                i = ((now * fps) as u32 + 1).min(count);
-                while i > 1 && !mp4.read_sample(video_id, i).unwrap().unwrap().is_sync {
-                    i -= i;
-                }
-                catching_up = true;
-                continue;
+        play_video(
+            mp4,
+            decoder,
+            video_id,
+            timescale,
+            width,
+            height,
+            count,
+            duration,
+            Some(proxy),
+        )
+    });
+    window::run(event_loop, width, height, path.clone(), duration);
+}
+
+fn play_video(
+    mut mp4: mp4::Mp4Reader<std::io::BufReader<fs::File>>,
+    mut decoder: openh264::decoder::Decoder,
+    video_id: u32,
+    timescale: u32,
+    width: usize,
+    height: usize,
+    count: u32,
+    duration: f64,
+    proxy: Option<winit::event_loop::EventLoopProxy<window::UserEvent>>,
+) {
+    let start = std::time::Instant::now();
+    let mut buffer = vec![0u32; width * height];
+    let mut rgb = vec![0u8; width * height * 3];
+    let fps = count as f64 / duration;
+    let mut i = 1;
+    let mut catching_up = false;
+    let mut max_drift: f64 = 0.0;
+    while i <= count {
+        let sample = mp4.read_sample(video_id, i).unwrap().unwrap();
+        let now = audio::clock();
+        let pts = sample.start_time as f64 / timescale as f64;
+        if !catching_up && (now - pts).abs() > 1.0 {
+            i = ((now * fps) as u32 + 1).min(count);
+            while i > 1 && !mp4.read_sample(video_id, i).unwrap().unwrap().is_sync {
+                i -= i;
             }
-            if pts >= now {
-                catching_up = false;
+            catching_up = true;
+            continue;
+        }
+        if pts >= now {
+            catching_up = false;
+        }
+        let Ok(Some(frame)) = decoder.decode(&to_annexb(&sample.bytes)) else {
+            println!("no frame for sample {}", i);
+            continue;
+        };
+        frame.write_rgb8(&mut rgb);
+        for p in 0..width * height {
+            buffer[p] =
+                (rgb[p * 3] as u32) << 16 | (rgb[p * 3 + 1] as u32) << 8 | rgb[p * 3 + 2] as u32;
+        }
+        // wait unti it's time to show this frame
+        let mut seeked_back = false;
+        while audio::clock() < pts {
+            if audio::clock() < pts - 1.0 {
+                seeked_back = true;
+                break;
             }
-            let Ok(Some(frame)) = decoder.decode(&to_annexb(&sample.bytes)) else {
-                println!("no frame for sample {}", i);
-                continue;
-            };
-            frame.write_rgb8(&mut rgb);
-            for p in 0..width * height {
-                buffer[p] = (rgb[p * 3] as u32) << 16
-                    | (rgb[p * 3 + 1] as u32) << 8
-                    | rgb[p * 3 + 2] as u32;
-            }
-            // wait unti it's time to show this frame
-            let mut seeked_back = false;
-            while audio::clock() < pts {
-                if audio::clock() < pts - 1.0 {
-                    seeked_back = true;
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-            if seeked_back {
-                i -= 1;
-                continue;
-            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        if seeked_back {
+            i -= 1;
+            continue;
+        }
+        max_drift = max_drift.max((audio::clock() - pts).abs());
+        if let Some(proxy) = &proxy {
             if proxy
                 .send_event(window::UserEvent::Frame(window::Frame {
                     pixels: buffer.clone(),
@@ -138,10 +166,10 @@ fn main() {
                 }))
                 .is_err()
             {
-                break; // window is gone
+                break;
             }
         }
-        println!("decoded {} frames in {:?}", count, start.elapsed());
-    });
-    window::run(event_loop, width, height, path.clone(), duration);
+    }
+    println!("decoded {} frames in {:?}", count, start.elapsed());
+    println!("max drift: {:.1} ms", max_drift * 1000.0);
 }

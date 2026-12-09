@@ -46,6 +46,25 @@ pub fn start_output(samples: Vec<f32>, rate: u32, channels: usize) -> cpal::Stre
     stream
 }
 
+pub fn start_fake_output(len: usize, rate: u32, channels: usize) {
+    unsafe {
+        RATE = rate;
+        CHANNELS = channels;
+    }
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            if !PAUSED.load(Ordering::Relaxed) {
+                let pos = POS.load(Ordering::Relaxed) + rate as usize * channels / 100;
+                POS.store(pos.min(len), Ordering::Relaxed);
+                if pos >= len {
+                    break;
+                }
+            }
+        }
+    });
+}
+
 pub fn decode_all(path: &str) -> (Vec<f32>, u32, usize) {
     let mss = MediaSourceStream::new(Box::new(File::open(path).unwrap()), Default::default());
     let mut format = symphonia::default::get_probe()
