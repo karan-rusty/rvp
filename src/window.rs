@@ -117,6 +117,8 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                 }
                 overlay::progress_bar(&mut buf, ww, wh, self.pts / self.duration);
+                let vol = f32::from_bits(audio::VOLUME.load(std::sync::atomic::Ordering::Relaxed));
+                overlay::volume_bar(&mut buf, ww, wh, vol);
                 buf.present().unwrap();
             }
             _ => {}

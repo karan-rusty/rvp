@@ -3,6 +3,7 @@ use std::fs;
 
 mod audio;
 mod overlay;
+mod script;
 mod window;
 
 fn to_annexb(data: &[u8]) -> Vec<u8> {
@@ -92,20 +93,7 @@ fn run() -> anyhow::Result<()> {
     let proxy = event_loop.create_proxy();
 
     if let Ok(keys) = std::env::var("PLAYER_KEYS") {
-        let proxy = event_loop.create_proxy();
-        std::thread::spawn(move || {
-            let start = std::time::Instant::now();
-            for item in keys.split(';') {
-                let (t, key) = item.split_once(':').unwrap();
-                let t: f64 = t.parse().unwrap();
-                std::thread::sleep(
-                    std::time::Duration::from_secs_f64(t).saturating_sub(start.elapsed()),
-                );
-                proxy
-                    .send_event(window::UserEvent::Key(key.to_string()))
-                    .ok();
-            }
-        });
+        script::start(&keys, event_loop.create_proxy());
     }
     std::thread::spawn(move || {
         play_video(
