@@ -37,15 +37,18 @@ impl App {
     fn on_key(&mut self, key: &str, event_loop: &ActiveEventLoop) {
         use std::sync::atomic::Ordering::Relaxed;
         let vol = f32::from_bits(audio::VOLUME.load(Relaxed));
-        let five_spec = unsafe { 5 * audio::RATE as usize * audio::CHANNELS };
-        let pos = audio::POS.load(Relaxed);
         match key {
             "q" => event_loop.exit(),
             "space" => audio::PAUSED.store(!audio::PAUSED.load(Relaxed), Relaxed),
             "up" => audio::VOLUME.store((vol + 0.1).min(1.0).to_bits(), Relaxed),
             "down" => audio::VOLUME.store((vol - 0.1).max(0.0).to_bits(), Relaxed),
-            "right" => audio::POS.store(pos + five_spec, Relaxed),
-            "left" => audio::POS.store(pos.saturating_sub(five_spec), Relaxed),
+            "right" => audio::SEEK_TO.store(
+                ((audio::clock() + 5.0).min(self.duration) * 1000.0) as i64,
+                Relaxed,
+            ),
+            "left" => {
+                audio::SEEK_TO.store(((audio::clock() - 5.0).max(0.0) * 1000.0) as i64, Relaxed)
+            }
             "f" => {
                 let window = self.window.as_ref().unwrap();
                 if window.fullscreen().is_some() {

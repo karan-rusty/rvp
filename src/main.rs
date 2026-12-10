@@ -51,7 +51,12 @@ fn run() -> anyhow::Result<()> {
             println!("no audio ({}), playing silence", e);
             let chunks = (mp4.duration().as_secs_f64() * 44100.0 / 1024.0) as usize;
             let (tx, rx) = crossbeam_channel::bounded(64);
-            std::thread::spawn(move || (0..chunks).all(|_| tx.send(vec![0.0; 2048]).is_ok()));
+            let silence = move |i| audio::Chunk {
+                pts: i as f64 * 1024.0 / 44100.0,
+                data: vec![0.0; 2028],
+                pos: 0,
+            };
+            std::thread::spawn(move || (0..chunks).all(|i| tx.send(silence(i)).is_ok()));
             (rx, 44100, 2)
         }
     };
