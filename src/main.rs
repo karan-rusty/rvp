@@ -1,4 +1,3 @@
-// no sound card is an
 use anyhow::Context;
 use std::fs;
 
@@ -46,12 +45,21 @@ fn run() -> anyhow::Result<()> {
         );
     }
 
-    let (samples, rate, channels) = audio::decode_all(path)?;
+    let (audio_rx, rate, channels) = match audio::start_decoder(path) {
+        Ok(a) => a,
+        Err(e) => {
+            println!("no audio ({}), playing silence", e);
+            let chunks = (mp4.duration().as_secs_f64() * 44100.0 / 1024.0) as usize;
+            let (tx, rx) = crossbeam_channel::bounded(64);
+            std::thread::spawn(move || (0..chunks).all(|_| tx.send(vec![0.0; 2048]).is_ok()));
+            (rx, 44100, 2)
+        }
+    };
     let mut _stream = None; // stops if drop
     if headless {
-        audio::start_fake_output(samples.len(), rate, channels);
+        audio::start_fake_output(audio_rx, rate, channels);
     } else {
-        _stream = Some(audio::start_output(samples, rate, channels)?);
+        _stream = Some(audio::start_output(audio_rx, rate, channels)?);
     }
 
     let mut decoder = openh264::decoder::Decoder::new()?;

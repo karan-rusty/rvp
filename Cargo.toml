@@ -9,6 +9,7 @@ opt-level = 3
 [dependencies]
 anyhow = "1.0.105"
 cpal = "0.18.2"
+crossbeam-channel = "0.5.17"
 mp4 = "0.14.0"
 openh264 = "0.9.10"
 softbuffer = "0.4.8"
