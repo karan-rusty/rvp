@@ -2,6 +2,7 @@ use anyhow::Context;
 use std::fs;
 
 mod audio;
+mod overlay;
 mod window;
 
 fn to_annexb(data: &[u8]) -> Vec<u8> {
@@ -45,26 +46,19 @@ fn run() -> anyhow::Result<()> {
         );
     }
 
-    let (audio_rx, rate, channels) = match audio::start_decoder(path) {
+    let (rate, channels) = match audio::start_decoder(path) {
         Ok(a) => a,
         Err(e) => {
             println!("no audio ({}), playing silence", e);
-            let chunks = (mp4.duration().as_secs_f64() * 44100.0 / 1024.0) as usize;
-            let (tx, rx) = crossbeam_channel::bounded(64);
-            let silence = move |i| audio::Chunk {
-                pts: i as f64 * 1024.0 / 44100.0,
-                data: vec![0.0; 2028],
-                pos: 0,
-            };
-            std::thread::spawn(move || (0..chunks).all(|i| tx.send(silence(i)).is_ok()));
-            (rx, 44100, 2)
+            audio::start_silence(mp4.duration().as_secs_f64());
+            (44100, 2)
         }
     };
     let mut _stream = None; // stops if drop
     if headless {
-        audio::start_fake_output(audio_rx, rate, channels);
+        audio::start_fake_output(rate, channels);
     } else {
-        _stream = Some(audio::start_output(audio_rx, rate, channels)?);
+        _stream = Some(audio::start_output(rate, channels)?);
     }
 
     let mut decoder = openh264::decoder::Decoder::new()?;
@@ -142,12 +136,12 @@ fn play_video(
     proxy: Option<winit::event_loop::EventLoopProxy<window::UserEvent>>,
 ) {
     let start = std::time::Instant::now();
-    let mut buffer = vec![0u32; width * height];
     let mut rgb = vec![0u8; width * height * 3];
     let fps = count as f64 / duration;
     let mut i = 1;
     let mut catching_up = false;
     let mut max_drift: f64 = 0.0;
+    let mut dropped = 0;
     while i <= count {
         let sample = mp4.read_sample(video_id, i).unwrap().unwrap();
         let now = audio::clock();
@@ -167,11 +161,15 @@ fn play_video(
             println!("no frame for sample {}", i);
             continue;
         };
-        frame.write_rgb8(&mut rgb);
-        for p in 0..width * height {
-            buffer[p] =
-                (rgb[p * 3] as u32) << 16 | (rgb[p * 3 + 1] as u32) << 8 | rgb[p * 3 + 2] as u32;
+        if pts < audio::clock() - 0.05 {
+            dropped += 1;
+            continue;
         }
+        frame.write_rgb8(&mut rgb);
+        let pixels: Vec<u32> = rgb
+            .chunks_exact(3)
+            .map(|p| (p[0] as u32) << 16 | (p[1] as u32) << 0 | p[2] as u32)
+            .collect();
         // wait unti it's time to show this frame
         let mut seeked_back = false;
         while audio::clock() < pts {
@@ -188,16 +186,18 @@ fn play_video(
         max_drift = max_drift.max((audio::clock() - pts).abs());
         if let Some(proxy) = &proxy {
             if proxy
-                .send_event(window::UserEvent::Frame(window::Frame {
-                    pixels: buffer.clone(),
-                    pts,
-                }))
+                .send_event(window::UserEvent::Frame(window::Frame { pixels, pts }))
                 .is_err()
             {
                 break;
             }
         }
     }
-    println!("decoded {} frames in {:?}", count, start.elapsed());
+    println!(
+        "decoded {} frames in {:?}, dropped {}",
+        count,
+        start.elapsed(),
+        dropped,
+    );
     println!("max drift: {:.1} ms", max_drift * 1000.0);
 }

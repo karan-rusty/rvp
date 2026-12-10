@@ -1,4 +1,4 @@
-use crate::audio;
+use crate::{audio, overlay};
 use std::num::NonZeroU32;
 use std::rc::Rc;
 use winit::application::ApplicationHandler;
@@ -31,10 +31,12 @@ struct App {
     height: usize,
     title: String,
     duration: f64,
+    last_key: std::time::Instant,
 }
 
 impl App {
     fn on_key(&mut self, key: &str, event_loop: &ActiveEventLoop) {
+        self.last_key = std::time::Instant::now();
         use std::sync::atomic::Ordering::Relaxed;
         let vol = f32::from_bits(audio::VOLUME.load(Relaxed));
         match key {
@@ -114,6 +116,7 @@ impl ApplicationHandler<UserEvent> for App {
                         buf[(y + oy) * ww + x + ox] = self.current[vy * self.width + vx];
                     }
                 }
+                overlay::progress_bar(&mut buf, ww, wh, self.pts / self.duration);
                 buf.present().unwrap();
             }
             _ => {}
@@ -155,6 +158,7 @@ pub fn run(
         height,
         title,
         duration,
+        last_key: std::time::Instant::now(),
     };
     event_loop.run_app(&mut app).unwrap();
 }

@@ -1,5 +1,4 @@
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use crossbeam_channel::Receiver;
 use std::collections::VecDeque;
 use std::fs::File;
 use std::sync::Mutex;
@@ -53,11 +52,7 @@ fn play_into(out: &mut [f32], rate: u32, channels: usize) {
     }
 }
 
-pub fn start_output(
-    _rx: Receiver<Chunk>,
-    rate: u32,
-    channels: usize,
-) -> anyhow::Result<cpal::Stream> {
+pub fn start_output(rate: u32, channels: usize) -> anyhow::Result<cpal::Stream> {
     use anyhow::Context;
     let device = cpal::default_host()
         .default_output_device()
@@ -76,7 +71,7 @@ pub fn start_output(
     Ok(stream)
 }
 
-pub fn start_fake_output(_rx: Receiver<Chunk>, rate: u32, channels: usize) {
+pub fn start_fake_output(rate: u32, channels: usize) {
     let mut buf = vec![0.0; rate as usize * channels / 100];
     std::thread::spawn(move || {
         loop {
@@ -102,9 +97,7 @@ pub fn start_silence(duration: f64) {
     });
 }
 
-pub fn start_decoder(
-    path: &str,
-) -> anyhow::Result<(crossbeam_channel::Receiver<Chunk>, u32, usize)> {
+pub fn start_decoder(path: &str) -> anyhow::Result<(u32, usize)> {
     use anyhow::Context;
     let mss = MediaSourceStream::new(Box::new(File::open(path)?), Default::default());
     let mut format = symphonia::default::get_probe().probe(
@@ -132,14 +125,13 @@ pub fn start_decoder(
         .make_audio_decoder(params, &AudioDecoderOptions::default())?;
 
     // seeking moves the audio
-    let (tx, rx) = crossbeam_channel::bounded(64);
-    let drain = rx.clone();
     std::thread::spawn(move || {
         loop {
             let seek = SEEK_TO.swap(-1, Ordering::Relaxed);
             if seek >= 0 {
                 let time =
                     symphonia::core::units::Time::try_from_secs_f64(seek as f64 / 1000.0).unwrap();
+                let mut q = QUEUE.lock().unwrap();
                 if format
                     .seek(
                         SeekMode::Accurate,
@@ -151,8 +143,12 @@ pub fn start_decoder(
                     .is_ok()
                 {
                     decoder.reset();
-                    while drain.try_recv().is_ok() {}
+                    q.clear();
                 }
+            }
+            if QUEUE.lock().unwrap().len() > 64 {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                continue;
             }
             let Ok(Some(packet)) = format.next_packet() else {
                 std::thread::sleep(std::time::Duration::from_millis(10));
@@ -171,11 +167,9 @@ pub fn start_decoder(
                     pos: 0,
                 };
                 buf.copy_to_slice_interleaved(&mut chunk.data);
-                if tx.send(chunk).is_err() {
-                    break;
-                }
+                QUEUE.lock().unwrap().push_back(chunk);
             }
         }
     });
-    Ok((rx, rate, channels))
+    Ok((rate, channels))
 }
