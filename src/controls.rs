@@ -12,7 +12,7 @@ pub fn handle(key: &str, duration: f64) {
     }
 }
 
-pub fn seek_target(now: f64, delta: f64, duration: f64) -> f64 {
+fn seek_target(now: f64, delta: f64, duration: f64) -> f64 {
     (now + delta).clamp(0.0, duration)
 }
 

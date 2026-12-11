@@ -1,4 +1,3 @@
-// headless with seeks
 mod audio;
 mod controls;
 mod script;
@@ -43,7 +42,7 @@ fn run() -> anyhow::Result<()> {
             script::start(&keys, move |k| controls::handle(&k, duration));
         }
         let start = std::time::Instant::now();
-        let stats = video.play(|_, _| true);
+        let stats = video.play(&audio::STATE, |_, _| true);
         println!(
             "played in {:?}, dropped {} frames",
             start.elapsed(),
@@ -65,7 +64,7 @@ fn run() -> anyhow::Result<()> {
     }
     let (width, height, duration) = (video.width, video.height, video.duration);
     std::thread::spawn(move || {
-        video.play(|pixels, pts| {
+        video.play(&audio::STATE, |pixels, pts| {
             proxy
                 .send_event(window::UserEvent::Frame(window::Frame { pixels, pts }))
                 .is_ok()
@@ -74,3 +73,20 @@ fn run() -> anyhow::Result<()> {
     window::run(event_loop, width, height, path.clone(), duration);
     Ok(())
 }
+
+// fn run window(video: Video, shared: Arc<Shared>, name: String) -> anyhow::Result<()> {
+//     let event_loop = winit::event_loop::EventLoop::with_user_event().build()?;
+//     if let Ok(keys) = std::env::var("PLAYER_KEYS") {
+//         let proxy = event_loop.create_proxy();
+//         script::start(&keys, move |k| {
+//             proxy.send_event(window::UserEvent::Key(k)).ok();
+//         })
+//     }
+//     let (width, height, duration) = (video.width, video.height, video.duration);
+//     let (proxy, video_shared) = (event_loop.create_proxy(), shared.clone());
+//     std::thread::spawn(move || {
+//         let send = |pixels, pts| proxy.send_event(window::UserEvent::Frame(window::Frame { pixels, pts })).is_ok();
+//         video.play(&video_shared, send)
+//     });
+//     window::run(event_loop, width, height, name, duration, shared)
+// }

@@ -56,8 +56,8 @@ impl ApplicationHandler<UserEvent> for App {
         let attrs = Window::default_attributes()
             .with_title(&self.title)
             .with_inner_size(winit::dpi::PhysicalSize::new(
-                self.width as f32,
-                self.height as f32,
+                self.width as u32,
+                self.height as u32,
             ));
         let window = Rc::new(event_loop.create_window(attrs).unwrap());
         let context = softbuffer::Context::new(window.clone()).unwrap();

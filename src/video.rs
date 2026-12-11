@@ -1,5 +1,5 @@
-// rewriete the playback
-use crate::audio;
+// headless with seeks
+use crate::audio::Shared;
 use anyhow::Context;
 use std::fs::File;
 use std::io::BufReader;
@@ -61,7 +61,7 @@ impl Video {
         keyframe_before(&self.keyframes, guess)
     }
 
-    pub fn play(mut self, mut show: impl FnMut(Vec<u32>, f64) -> bool) -> Stats {
+    pub fn play(mut self, shared: &Shared, mut show: impl FnMut(Vec<u32>, f64) -> bool) -> Stats {
         let mut stats = Stats::default();
         let mut rgb = vec![0u8; self.width * self.height * 3];
         let mut i = 1;
@@ -71,7 +71,7 @@ impl Video {
                 break;
             };
             let pts = sample.start_time as f64 / self.timescale as f64;
-            let now = audio::clock();
+            let now = shared.clock();
             if !catching_up && (now - pts).abs() > 1.0 {
                 i = self.seek_sample(now);
                 catching_up = true;
@@ -82,16 +82,24 @@ impl Video {
             let Ok(Some(frame)) = self.decoder.decode(&to_annexb(&sample.bytes)) else {
                 continue;
             };
+            if is_late(shared, pts) {
+                stats.dropped += 1;
+                continue;
+            }
             frame.write_rgb8(&mut rgb);
             let pixels = rgb
                 .chunks_exact(3)
                 .map(|p| (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32)
                 .collect();
-            if is_late(pts) {
+            if !wait_until(shared, pts) {
+                i -= 1;
+                continue;
+            }
+            if is_late(shared, pts) {
                 stats.dropped += 1;
                 continue;
             }
-            stats.max_drift = stats.max_drift.max((audio::clock() - pts).abs());
+            stats.max_drift = stats.max_drift.max((shared.clock() - pts).abs());
             if !show(pixels, pts) {
                 break;
             }
@@ -106,13 +114,13 @@ pub struct Stats {
     pub dropped: u32,
 }
 
-fn is_late(pts: f64) -> bool {
-    pts < audio::clock() - 0.05
+fn is_late(shared: &Shared, pts: f64) -> bool {
+    pts < shared.clock() - 0.05
 }
 
-fn wait_unit(pts: f64) -> bool {
-    while audio::clock() < pts {
-        if audio::clock() < pts - 1.0 {
+fn wait_until(shared: &Shared, pts: f64) -> bool {
+    while shared.clock() < pts {
+        if shared.clock() < pts - 1.0 {
             return false;
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
@@ -138,6 +146,7 @@ mod tests {
         let keys = [1, 61, 121];
         assert_eq!(keyframe_before(&keys, 1), 1);
         assert_eq!(keyframe_before(&keys, 60), 1);
+        assert_eq!(keyframe_before(&keys, 61), 61);
         assert_eq!(keyframe_before(&keys, 200), 121);
     }
 

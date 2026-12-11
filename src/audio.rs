@@ -9,15 +9,6 @@ use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{SeekMode, SeekTo, TrackType};
 use symphonia::core::io::MediaSourceStream;
 
-pub fn clock() -> f64 {
-    STATE.clock()
-}
-
-fn set_clock(chunk: &Chunk, idx: usize, rate: u32, channels: usize) {
-    let t = chunk.pts + (idx / channels) as f64 / rate as f64;
-    STATE.clock.store(t.to_bits(), Ordering::Relaxed);
-}
-
 pub struct Chunk {
     pub pts: f64,
     pub data: Vec<f32>,
@@ -81,6 +72,15 @@ fn play_into(out: &mut [f32], rate: u32, channels: usize) {
     }
 }
 
+pub fn clock() -> f64 {
+    STATE.clock()
+}
+
+fn set_clock(chunk: &Chunk, idx: usize, rate: u32, channels: usize) {
+    let t = chunk.pts + (idx / channels) as f64 / rate as f64;
+    STATE.clock.store(t.to_bits(), Ordering::Relaxed);
+}
+
 pub fn start_output(rate: u32, channels: usize) -> anyhow::Result<cpal::Stream> {
     use anyhow::Context;
     let device = cpal::default_host()
@@ -94,8 +94,8 @@ pub fn start_output(rate: u32, channels: usize) -> anyhow::Result<cpal::Stream> 
     let callback =
         move |data: &mut [f32], _: &cpal::OutputCallbackInfo| play_into(data, rate, channels);
     let stream = device
-        .build_output_stream(config, callback, |e| println!("audio error: {}", e), None)
-        .context("cant open the sound card (no sound card? try --headless")?;
+        .build_output_stream(config, callback, |e| eprintln!("audio error: {}", e), None)
+        .context("cant open the sound card (no sound card? try --headless)")?;
     stream.play()?;
     Ok(stream)
 }
