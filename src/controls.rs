@@ -1,7 +1,6 @@
-use crate::audio;
+use crate::audio::Shared;
 
-pub fn handle(key: &str, duration: f64) {
-    let s = &audio::STATE;
+pub fn handle(s: &Shared, key: &str, duration: f64) {
     match key {
         "space" => s.toggle_pause(),
         "up" => s.set_volume(change_volume(s.volume(), 0.1)),

@@ -31,6 +31,7 @@ struct App {
     height: usize,
     title: String,
     duration: f64,
+    shared: std::sync::Arc<crate::audio::Shared>,
 }
 
 impl App {
@@ -45,7 +46,7 @@ impl App {
                     window.set_fullscreen(Some(winit::window::Fullscreen::Borderless(None)));
                 }
             }
-            _ => controls::handle(key, self.duration),
+            _ => controls::handle(&self.shared, key, self.duration),
         }
     }
 }
@@ -132,6 +133,7 @@ pub fn run(
     height: usize,
     title: String,
     duration: f64,
+    shared: std::sync::Arc<crate::audio::Shared>,
 ) {
     let current = vec![0; width * height];
     let mut app = App {
@@ -143,6 +145,7 @@ pub fn run(
         height,
         title,
         duration,
+        shared,
     };
     event_loop.run_app(&mut app).unwrap();
 }

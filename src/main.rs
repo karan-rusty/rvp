@@ -21,28 +21,29 @@ fn run() -> anyhow::Result<()> {
 
     let video = video::Video::open(path)?;
 
-    let (rate, channels) = match audio::start_decoder(path) {
+    let shared = audio::Shared::new();
+    let (rate, channels) = match audio::start_decoder(shared.clone(), path) {
         Ok(a) => a,
         Err(e) => {
             println!("no audio ({}), playing silence", e);
-            audio::start_silence(video.duration);
+            audio::start_silence(shared.clone(), video.duration);
             (44100, 2)
         }
     };
     let mut _stream = None; // stops if drop
     if headless {
-        audio::start_fake_output(rate, channels);
+        audio::start_fake_output(shared.clone(), rate, channels);
     } else {
-        _stream = Some(audio::start_output(rate, channels)?);
+        _stream = Some(audio::start_output(shared.clone(), rate, channels)?);
     }
 
     if headless {
         if let Ok(keys) = std::env::var("PLAYER_KEYS") {
-            let duration = video.duration;
-            script::start(&keys, move |k| controls::handle(&k, duration));
+            let (duration, shared) = (video.duration, shared.clone());
+            script::start(&keys, move |k| controls::handle(&shared, &k, duration));
         }
         let start = std::time::Instant::now();
-        let stats = video.play(&audio::STATE, |_, _| true);
+        let stats = video.play(&shared, |_, _| true);
         println!(
             "played in {:?}, dropped {} frames",
             start.elapsed(),
@@ -63,14 +64,15 @@ fn run() -> anyhow::Result<()> {
         });
     }
     let (width, height, duration) = (video.width, video.height, video.duration);
+    let video_shared = shared.clone();
     std::thread::spawn(move || {
-        video.play(&audio::STATE, |pixels, pts| {
+        video.play(&video_shared, |pixels, pts| {
             proxy
                 .send_event(window::UserEvent::Frame(window::Frame { pixels, pts }))
                 .is_ok()
         })
     });
-    window::run(event_loop, width, height, path.clone(), duration);
+    window::run(event_loop, width, height, path.clone(), duration, shared);
     Ok(())
 }
 

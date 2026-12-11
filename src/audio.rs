@@ -2,8 +2,8 @@
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::collections::VecDeque;
 use std::fs::File;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use symphonia::core::codecs::audio::AudioDecoderOptions;
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{SeekMode, SeekTo, TrackType};
@@ -23,15 +23,16 @@ pub struct Shared {
     seek_to: AtomicI64,
 }
 
-pub static STATE: Shared = Shared {
-    queue: Mutex::new(VecDeque::new()),
-    clock: AtomicU64::new(0),
-    paused: AtomicBool::new(false),
-    volume: AtomicU32::new(0x3f80_0000),
-    seek_to: AtomicI64::new(-1),
-};
-
 impl Shared {
+    pub fn new() -> Arc<Shared> {
+        Arc::new(Shared {
+            queue: Mutex::new(VecDeque::new()),
+            clock: AtomicU64::new(0),
+            paused: AtomicBool::new(false),
+            volume: AtomicU32::new(1.0f32.to_bits()),
+            seek_to: AtomicI64::new(-1),
+        })
+    }
     pub fn clock(&self) -> f64 {
         f64::from_bits(self.clock.load(Ordering::Relaxed))
     }
@@ -50,10 +51,10 @@ impl Shared {
     }
 }
 
-fn play_into(out: &mut [f32], rate: u32, channels: usize) {
-    let vol = STATE.volume();
-    let paused = STATE.paused.load(Ordering::Relaxed);
-    let mut q = STATE.queue.lock().unwrap();
+fn play_into(s: &Shared, out: &mut [f32], rate: u32, channels: usize) {
+    let vol = s.volume();
+    let paused = s.paused.load(Ordering::Relaxed);
+    let mut q = s.queue.lock().unwrap();
     for s in out.iter_mut() {
         *s = 0.0;
         if paused {
@@ -68,20 +69,12 @@ fn play_into(out: &mut [f32], rate: u32, channels: usize) {
     }
 
     if let Some(chunk) = q.front() {
-        set_clock(chunk, chunk.pos, rate, channels);
+        let t = chunk.pts + (chunk.pos / channels) as f64 / rate as f64;
+        s.clock.store(t.to_bits(), Ordering::Relaxed);
     }
 }
 
-pub fn clock() -> f64 {
-    STATE.clock()
-}
-
-fn set_clock(chunk: &Chunk, idx: usize, rate: u32, channels: usize) {
-    let t = chunk.pts + (idx / channels) as f64 / rate as f64;
-    STATE.clock.store(t.to_bits(), Ordering::Relaxed);
-}
-
-pub fn start_output(rate: u32, channels: usize) -> anyhow::Result<cpal::Stream> {
+pub fn start_output(s: Arc<Shared>, rate: u32, channels: usize) -> anyhow::Result<cpal::Stream> {
     use anyhow::Context;
     let device = cpal::default_host()
         .default_output_device()
@@ -92,7 +85,7 @@ pub fn start_output(rate: u32, channels: usize) -> anyhow::Result<cpal::Stream> 
         buffer_size: cpal::BufferSize::Default,
     };
     let callback =
-        move |data: &mut [f32], _: &cpal::OutputCallbackInfo| play_into(data, rate, channels);
+        move |data: &mut [f32], _: &cpal::OutputCallbackInfo| play_into(&s, data, rate, channels);
     let stream = device
         .build_output_stream(config, callback, |e| eprintln!("audio error: {}", e), None)
         .context("cant open the sound card (no sound card? try --headless)")?;
@@ -100,20 +93,20 @@ pub fn start_output(rate: u32, channels: usize) -> anyhow::Result<cpal::Stream> 
     Ok(stream)
 }
 
-pub fn start_fake_output(rate: u32, channels: usize) {
+pub fn start_fake_output(s: Arc<Shared>, rate: u32, channels: usize) {
     let mut buf = vec![0.0; rate as usize * channels / 100];
     std::thread::spawn(move || {
         loop {
             std::thread::sleep(std::time::Duration::from_millis(10));
-            play_into(&mut buf, rate, channels);
+            play_into(&s, &mut buf, rate, channels);
         }
     });
 }
 
-pub fn start_silence(duration: f64) {
+pub fn start_silence(s: Arc<Shared>, duration: f64) {
     std::thread::spawn(move || {
         for i in 0..(duration * 44100.0 / 1024.0) as usize {
-            while STATE.queue.lock().unwrap().len() > 64 {
+            while s.queue.lock().unwrap().len() > 64 {
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
             let chunk = Chunk {
@@ -121,12 +114,12 @@ pub fn start_silence(duration: f64) {
                 data: vec![0.0; 2048],
                 pos: 0,
             };
-            STATE.queue.lock().unwrap().push_back(chunk);
+            s.queue.lock().unwrap().push_back(chunk);
         }
     });
 }
 
-pub fn start_decoder(path: &str) -> anyhow::Result<(u32, usize)> {
+pub fn start_decoder(s: Arc<Shared>, path: &str) -> anyhow::Result<(u32, usize)> {
     use anyhow::Context;
     let mss = MediaSourceStream::new(Box::new(File::open(path)?), Default::default());
     let mut format = symphonia::default::get_probe().probe(
@@ -156,11 +149,11 @@ pub fn start_decoder(path: &str) -> anyhow::Result<(u32, usize)> {
     // seeking moves the audio
     std::thread::spawn(move || {
         loop {
-            let seek = STATE.seek_to.swap(-1, Ordering::Relaxed);
+            let seek = s.seek_to.swap(-1, Ordering::Relaxed);
             if seek >= 0 {
                 let time =
                     symphonia::core::units::Time::try_from_secs_f64(seek as f64 / 1000.0).unwrap();
-                let mut q = STATE.queue.lock().unwrap();
+                let mut q = s.queue.lock().unwrap();
                 if format
                     .seek(
                         SeekMode::Accurate,
@@ -175,7 +168,7 @@ pub fn start_decoder(path: &str) -> anyhow::Result<(u32, usize)> {
                     q.clear();
                 }
             }
-            if STATE.queue.lock().unwrap().len() > 64 {
+            if s.queue.lock().unwrap().len() > 64 {
                 std::thread::sleep(std::time::Duration::from_millis(5));
                 continue;
             }
@@ -196,7 +189,7 @@ pub fn start_decoder(path: &str) -> anyhow::Result<(u32, usize)> {
                     pos: 0,
                 };
                 buf.copy_to_slice_interleaved(&mut chunk.data);
-                STATE.queue.lock().unwrap().push_back(chunk);
+                s.queue.lock().unwrap().push_back(chunk);
             }
         }
     });
