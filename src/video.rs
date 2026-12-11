@@ -87,6 +87,10 @@ impl Video {
                 .chunks_exact(3)
                 .map(|p| (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32)
                 .collect();
+            if is_late(pts) {
+                stats.dropped += 1;
+                continue;
+            }
             stats.max_drift = stats.max_drift.max((audio::clock() - pts).abs());
             if !show(pixels, pts) {
                 break;
@@ -100,6 +104,10 @@ impl Video {
 pub struct Stats {
     pub max_drift: f64,
     pub dropped: u32,
+}
+
+fn is_late(pts: f64) -> bool {
+    pts < audio::clock() - 0.05
 }
 
 fn wait_unit(pts: f64) -> bool {

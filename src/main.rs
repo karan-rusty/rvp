@@ -1,5 +1,6 @@
+// headless with seeks
 mod audio;
-mod overlay;
+mod controls;
 mod script;
 mod video;
 mod window;
@@ -37,6 +38,10 @@ fn run() -> anyhow::Result<()> {
     }
 
     if headless {
+        if let Ok(keys) = std::env::var("PLAYER_KEYS") {
+            let duration = video.duration;
+            script::start(&keys, move |k| controls::handle(&k, duration));
+        }
         let start = std::time::Instant::now();
         let stats = video.play(|_, _| true);
         println!(
@@ -53,7 +58,10 @@ fn run() -> anyhow::Result<()> {
     let proxy = event_loop.create_proxy();
 
     if let Ok(keys) = std::env::var("PLAYER_KEYS") {
-        script::start(&keys, event_loop.create_proxy());
+        let proxy = event_loop.create_proxy();
+        script::start(&keys, move |k| {
+            proxy.send_event(window::UserEvent::Key(k)).ok();
+        });
     }
     let (width, height, duration) = (video.width, video.height, video.duration);
     std::thread::spawn(move || {

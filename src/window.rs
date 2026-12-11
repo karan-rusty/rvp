@@ -1,4 +1,4 @@
-use crate::{audio, overlay};
+use crate::controls;
 use std::num::NonZeroU32;
 use std::rc::Rc;
 use winit::application::ApplicationHandler;
@@ -31,26 +31,12 @@ struct App {
     height: usize,
     title: String,
     duration: f64,
-    last_key: std::time::Instant,
 }
 
 impl App {
     fn on_key(&mut self, key: &str, event_loop: &ActiveEventLoop) {
-        self.last_key = std::time::Instant::now();
-        use std::sync::atomic::Ordering::Relaxed;
-        let vol = f32::from_bits(audio::VOLUME.load(Relaxed));
         match key {
             "q" => event_loop.exit(),
-            "space" => audio::PAUSED.store(!audio::PAUSED.load(Relaxed), Relaxed),
-            "up" => audio::VOLUME.store((vol + 0.1).min(1.0).to_bits(), Relaxed),
-            "down" => audio::VOLUME.store((vol - 0.1).max(0.0).to_bits(), Relaxed),
-            "right" => audio::SEEK_TO.store(
-                ((audio::clock() + 5.0).min(self.duration) * 1000.0) as i64,
-                Relaxed,
-            ),
-            "left" => {
-                audio::SEEK_TO.store(((audio::clock() - 5.0).max(0.0) * 1000.0) as i64, Relaxed)
-            }
             "f" => {
                 let window = self.window.as_ref().unwrap();
                 if window.fullscreen().is_some() {
@@ -59,7 +45,7 @@ impl App {
                     window.set_fullscreen(Some(winit::window::Fullscreen::Borderless(None)));
                 }
             }
-            _ => {}
+            _ => controls::handle(key, self.duration),
         }
     }
 }
@@ -116,9 +102,6 @@ impl ApplicationHandler<UserEvent> for App {
                         buf[(y + oy) * ww + x + ox] = self.current[vy * self.width + vx];
                     }
                 }
-                overlay::progress_bar(&mut buf, ww, wh, self.pts / self.duration);
-                let vol = f32::from_bits(audio::VOLUME.load(std::sync::atomic::Ordering::Relaxed));
-                overlay::volume_bar(&mut buf, ww, wh, vol);
                 buf.present().unwrap();
             }
             _ => {}
@@ -160,7 +143,6 @@ pub fn run(
         height,
         title,
         duration,
-        last_key: std::time::Instant::now(),
     };
     event_loop.run_app(&mut app).unwrap();
 }

@@ -1,6 +1,3 @@
-use crate::window::UserEvent;
-use winit::event_loop::EventLoopProxy;
-
 pub fn parse(keys: &str) -> Vec<(f64, String)> {
     keys.split(';')
         .filter_map(|item| {
@@ -10,7 +7,7 @@ pub fn parse(keys: &str) -> Vec<(f64, String)> {
         .collect()
 }
 
-pub fn start(keys: &str, proxy: EventLoopProxy<UserEvent>) {
+pub fn start(keys: &str, press: impl Fn(String) + Send + 'static) {
     let keys = parse(keys);
     std::thread::spawn(move || {
         let start = std::time::Instant::now();
@@ -18,7 +15,7 @@ pub fn start(keys: &str, proxy: EventLoopProxy<UserEvent>) {
             std::thread::sleep(
                 std::time::Duration::from_secs_f64(t).saturating_sub(start.elapsed()),
             );
-            proxy.send_event(UserEvent::Key(key)).ok();
+            press(key);
         }
     });
 }

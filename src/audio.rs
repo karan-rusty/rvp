@@ -1,3 +1,4 @@
+//used shared everwhere
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::collections::VecDeque;
 use std::fs::File;
@@ -8,18 +9,13 @@ use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{SeekMode, SeekTo, TrackType};
 use symphonia::core::io::MediaSourceStream;
 
-pub static CLOCK: AtomicU64 = AtomicU64::new(0);
-pub static PAUSED: AtomicBool = AtomicBool::new(false);
-pub static VOLUME: AtomicU32 = AtomicU32::new(0x3f80_0000);
-pub static SEEK_TO: AtomicI64 = AtomicI64::new(-1);
-
 pub fn clock() -> f64 {
-    f64::from_bits(CLOCK.load(Ordering::Relaxed))
+    STATE.clock()
 }
 
 fn set_clock(chunk: &Chunk, idx: usize, rate: u32, channels: usize) {
     let t = chunk.pts + (idx / channels) as f64 / rate as f64;
-    CLOCK.store(t.to_bits(), Ordering::Relaxed);
+    STATE.clock.store(t.to_bits(), Ordering::Relaxed);
 }
 
 pub struct Chunk {
@@ -28,12 +24,45 @@ pub struct Chunk {
     pub pos: usize,
 }
 
-pub static QUEUE: Mutex<VecDeque<Chunk>> = Mutex::new(VecDeque::new());
+pub struct Shared {
+    queue: Mutex<VecDeque<Chunk>>,
+    clock: AtomicU64,
+    paused: AtomicBool,
+    volume: AtomicU32,
+    seek_to: AtomicI64,
+}
+
+pub static STATE: Shared = Shared {
+    queue: Mutex::new(VecDeque::new()),
+    clock: AtomicU64::new(0),
+    paused: AtomicBool::new(false),
+    volume: AtomicU32::new(0x3f80_0000),
+    seek_to: AtomicI64::new(-1),
+};
+
+impl Shared {
+    pub fn clock(&self) -> f64 {
+        f64::from_bits(self.clock.load(Ordering::Relaxed))
+    }
+    pub fn toggle_pause(&self) {
+        self.paused.fetch_xor(true, Ordering::Relaxed);
+    }
+    pub fn volume(&self) -> f32 {
+        f32::from_bits(self.volume.load(Ordering::Relaxed))
+    }
+    pub fn set_volume(&self, v: f32) {
+        self.volume.store(v.to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn seek(&self, t: f64) {
+        self.seek_to.store((t * 1000.0) as i64, Ordering::Relaxed);
+    }
+}
 
 fn play_into(out: &mut [f32], rate: u32, channels: usize) {
-    let vol = f32::from_bits(VOLUME.load(Ordering::Relaxed));
-    let paused = PAUSED.load(Ordering::Relaxed);
-    let mut q = QUEUE.lock().unwrap();
+    let vol = STATE.volume();
+    let paused = STATE.paused.load(Ordering::Relaxed);
+    let mut q = STATE.queue.lock().unwrap();
     for s in out.iter_mut() {
         *s = 0.0;
         if paused {
@@ -84,7 +113,7 @@ pub fn start_fake_output(rate: u32, channels: usize) {
 pub fn start_silence(duration: f64) {
     std::thread::spawn(move || {
         for i in 0..(duration * 44100.0 / 1024.0) as usize {
-            while QUEUE.lock().unwrap().len() > 64 {
+            while STATE.queue.lock().unwrap().len() > 64 {
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
             let chunk = Chunk {
@@ -92,7 +121,7 @@ pub fn start_silence(duration: f64) {
                 data: vec![0.0; 2048],
                 pos: 0,
             };
-            QUEUE.lock().unwrap().push_back(chunk);
+            STATE.queue.lock().unwrap().push_back(chunk);
         }
     });
 }
@@ -127,11 +156,11 @@ pub fn start_decoder(path: &str) -> anyhow::Result<(u32, usize)> {
     // seeking moves the audio
     std::thread::spawn(move || {
         loop {
-            let seek = SEEK_TO.swap(-1, Ordering::Relaxed);
+            let seek = STATE.seek_to.swap(-1, Ordering::Relaxed);
             if seek >= 0 {
                 let time =
                     symphonia::core::units::Time::try_from_secs_f64(seek as f64 / 1000.0).unwrap();
-                let mut q = QUEUE.lock().unwrap();
+                let mut q = STATE.queue.lock().unwrap();
                 if format
                     .seek(
                         SeekMode::Accurate,
@@ -146,7 +175,7 @@ pub fn start_decoder(path: &str) -> anyhow::Result<(u32, usize)> {
                     q.clear();
                 }
             }
-            if QUEUE.lock().unwrap().len() > 64 {
+            if STATE.queue.lock().unwrap().len() > 64 {
                 std::thread::sleep(std::time::Duration::from_millis(5));
                 continue;
             }
@@ -167,7 +196,7 @@ pub fn start_decoder(path: &str) -> anyhow::Result<(u32, usize)> {
                     pos: 0,
                 };
                 buf.copy_to_slice_interleaved(&mut chunk.data);
-                QUEUE.lock().unwrap().push_back(chunk);
+                STATE.queue.lock().unwrap().push_back(chunk);
             }
         }
     });
