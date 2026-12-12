@@ -72,7 +72,10 @@ fn run() -> anyhow::Result<()> {
                 .is_ok()
         })
     });
-    window::run(event_loop, width, height, path.clone(), duration, shared);
+    let name = std::path::Path::new(path)
+        .file_name()
+        .map_or(path.clone(), |n| n.to_string_lossy().into_owned());
+    window::run(event_loop, width, height, name, duration, shared);
     Ok(())
 }
 

@@ -14,6 +14,7 @@ pub struct Video {
     count: u32,
     pub duration: f64,
     keyframes: Vec<u32>,
+    stts: Vec<(u32, u32)>,
 }
 
 impl Video {
@@ -39,6 +40,16 @@ impl Video {
 
         let stss = track.trak.mdia.minf.stbl.stss.as_ref();
         let keyframes = stss.map(|s| s.entries.clone()).unwrap_or_default();
+        let stts = track
+            .trak
+            .mdia
+            .minf
+            .stbl
+            .stts
+            .entries
+            .iter()
+            .map(|e| (e.sample_count, e.sample_delta))
+            .collect();
         let (track_id, timescale, count) =
             (track.track_id(), track.timescale(), track.sample_count());
         let (width, height) = (track.width() as usize, track.height() as usize);
@@ -53,12 +64,13 @@ impl Video {
             count,
             duration,
             keyframes,
+            stts,
         })
     }
 
     fn seek_sample(&self, t: f64) -> u32 {
-        let guess = ((t / self.duration * self.count as f64) as u32 + 1).clamp(1, self.count);
-        keyframe_before(&self.keyframes, guess)
+        let ts = (t.max(0.0) * self.timescale as f64) as u64;
+        keyframe_before(&self.keyframes, sample_at(&self.stts, ts).min(self.count))
     }
 
     pub fn play(mut self, shared: &Shared, mut show: impl FnMut(Vec<u32>, f64) -> bool) -> Stats {
@@ -128,6 +140,20 @@ fn wait_until(shared: &Shared, pts: f64) -> bool {
     true
 }
 
+fn sample_at(stts: &[(u32, u32)], ts: u64) -> u32 {
+    let mut sample = 1;
+    let mut start = 0;
+    for &(count, delta) in stts {
+        let run = count as u64 * delta as u64;
+        if ts < start + run {
+            return sample + ((ts - start) / delta as u64) as u32;
+        }
+        start += run;
+        sample += count;
+    }
+    (sample - 1).max(1)
+}
+
 fn keyframe_before(keyframes: &[u32], i: u32) -> u32 {
     match keyframes.binary_search(&i) {
         _ if keyframes.is_empty() => i,
@@ -148,6 +174,14 @@ mod tests {
         assert_eq!(keyframe_before(&keys, 60), 1);
         assert_eq!(keyframe_before(&keys, 61), 61);
         assert_eq!(keyframe_before(&keys, 200), 121);
+    }
+
+    #[test]
+    fn sample_at_walks_the_stts_runs() {
+        let stts = [(10, 100), (5, 200)];
+        assert_eq!(sample_at(&stts, 0), 1);
+        assert_eq!(sample_at(&stts, 99), 1);
+        assert_eq!(sample_at(&stts, 100), 2);
     }
 
     #[test]

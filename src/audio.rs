@@ -1,4 +1,4 @@
-//used shared everwhere
+// tidy up the decoder loop
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::collections::VecDeque;
 use std::fs::File;
@@ -8,6 +8,8 @@ use symphonia::core::codecs::audio::AudioDecoderOptions;
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{SeekMode, SeekTo, TrackType};
 use symphonia::core::io::MediaSourceStream;
+
+const MAX_QUEUED: usize = 64;
 
 pub struct Chunk {
     pub pts: f64,
@@ -48,6 +50,10 @@ impl Shared {
 
     pub fn seek(&self, t: f64) {
         self.seek_to.store((t * 1000.0) as i64, Ordering::Relaxed);
+    }
+    fn take_seek(&self) -> Option<f64> {
+        let ms = self.seek_to.swap(-1, Ordering::Relaxed);
+        (ms >= 0).then(|| ms as f64 / 1000.)
     }
 }
 
@@ -104,17 +110,26 @@ pub fn start_fake_output(s: Arc<Shared>, rate: u32, channels: usize) {
 }
 
 pub fn start_silence(s: Arc<Shared>, duration: f64) {
+    const FRAMES: usize = 1024;
+    let chunk_secs = FRAMES as f64 / 44100.0;
     std::thread::spawn(move || {
-        for i in 0..(duration * 44100.0 / 1024.0) as usize {
-            while s.queue.lock().unwrap().len() > 64 {
+        let mut i = 0;
+        loop {
+            if let Some(t) = s.take_seek() {
+                s.queue.lock().unwrap().clear();
+                i = (t / chunk_secs) as usize;
+            }
+            if i as f64 * chunk_secs >= duration || s.queue.lock().unwrap().len() > MAX_QUEUED {
                 std::thread::sleep(std::time::Duration::from_millis(5));
+                continue;
             }
             let chunk = Chunk {
-                pts: i as f64 * 1024.0 / 44100.0,
-                data: vec![0.0; 2048],
+                pts: i as f64 * chunk_secs,
+                data: vec![0.0; FRAMES * 2],
                 pos: 0,
             };
             s.queue.lock().unwrap().push_back(chunk);
+            i += 1;
         }
     });
 }
@@ -132,6 +147,7 @@ pub fn start_decoder(s: Arc<Shared>, path: &str) -> anyhow::Result<(u32, usize)>
         .default_track(TrackType::Audio)
         .context("no audio track")?;
     let track_id = track.id;
+    let time_base = track.time_base.context("audio track has no time base")?;
     let params = track
         .codec_params
         .as_ref()
@@ -149,10 +165,8 @@ pub fn start_decoder(s: Arc<Shared>, path: &str) -> anyhow::Result<(u32, usize)>
     // seeking moves the audio
     std::thread::spawn(move || {
         loop {
-            let seek = s.seek_to.swap(-1, Ordering::Relaxed);
-            if seek >= 0 {
-                let time =
-                    symphonia::core::units::Time::try_from_secs_f64(seek as f64 / 1000.0).unwrap();
+            if let Some(t) = s.take_seek() {
+                let time = symphonia::core::units::Time::try_from_secs_f64(t).unwrap_or_default();
                 let mut q = s.queue.lock().unwrap();
                 if format
                     .seek(
@@ -168,7 +182,7 @@ pub fn start_decoder(s: Arc<Shared>, path: &str) -> anyhow::Result<(u32, usize)>
                     q.clear();
                 }
             }
-            if s.queue.lock().unwrap().len() > 64 {
+            if s.queue.lock().unwrap().len() > MAX_QUEUED {
                 std::thread::sleep(std::time::Duration::from_millis(5));
                 continue;
             }
@@ -176,21 +190,20 @@ pub fn start_decoder(s: Arc<Shared>, path: &str) -> anyhow::Result<(u32, usize)>
                 std::thread::sleep(std::time::Duration::from_millis(10));
                 continue;
             };
-            {
-                if packet.track_id != track_id {
-                    continue;
-                }
-                let Ok(buf) = decoder.decode(&packet) else {
-                    continue;
-                };
-                let mut chunk = Chunk {
-                    pts: packet.pts.get() as f64 / rate as f64,
-                    data: vec![0.0; buf.samples_interleaved()],
-                    pos: 0,
-                };
-                buf.copy_to_slice_interleaved(&mut chunk.data);
-                s.queue.lock().unwrap().push_back(chunk);
+            if packet.track_id != track_id {
+                continue;
             }
+            let Ok(buf) = decoder.decode(&packet) else {
+                continue;
+            };
+            let pts = time_base.calc_time_saturating(packet.pts).as_secs_f64();
+            let mut chunk = Chunk {
+                pts,
+                data: vec![0.0; buf.samples_interleaved()],
+                pos: 0,
+            };
+            buf.copy_to_slice_interleaved(&mut chunk.data);
+            s.queue.lock().unwrap().push_back(chunk);
         }
     });
     Ok((rate, channels))
