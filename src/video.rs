@@ -1,4 +1,4 @@
-// headless with seeks
+// clippy: tests go at the bottom
 use crate::audio::Shared;
 use anyhow::Context;
 use std::fs::File;
@@ -21,8 +21,7 @@ impl Video {
     pub fn open(path: &str) -> anyhow::Result<Video> {
         let f = File::open(path).with_context(|| format!("cant open {}", path))?;
         let size = f.metadata()?.len();
-        let mp4 =
-            mp4::Mp4Reader::read_header(BufReader::new(f), size).context("not a valid mp4")?;
+        let mp4 = mp4::Mp4Reader::read_header(BufReader::new(f), size).context("not a valid mp4")?;
         let track = mp4
             .tracks()
             .values()
@@ -34,38 +33,15 @@ impl Video {
         header.extend_from_slice(track.sequence_parameter_set()?);
         header.extend_from_slice(&[0, 0, 0, 1]);
         header.extend_from_slice(track.picture_parameter_set()?);
-        decoder
-            .decode(&header)
-            .context("decoder didnt like the sps/pps")?;
+        decoder.decode(&header).context("decoder didnt like the sps/pps")?;
 
         let stss = track.trak.mdia.minf.stbl.stss.as_ref();
         let keyframes = stss.map(|s| s.entries.clone()).unwrap_or_default();
-        let stts = track
-            .trak
-            .mdia
-            .minf
-            .stbl
-            .stts
-            .entries
-            .iter()
-            .map(|e| (e.sample_count, e.sample_delta))
-            .collect();
-        let (track_id, timescale, count) =
-            (track.track_id(), track.timescale(), track.sample_count());
+        let stts = track.trak.mdia.minf.stbl.stts.entries.iter().map(|e| (e.sample_count, e.sample_delta)).collect();
+        let (track_id, timescale, count) = (track.track_id(), track.timescale(), track.sample_count());
         let (width, height) = (track.width() as usize, track.height() as usize);
         let duration = mp4.duration().as_secs_f64();
-        Ok(Video {
-            mp4,
-            decoder,
-            track_id,
-            timescale,
-            width,
-            height,
-            count,
-            duration,
-            keyframes,
-            stts,
-        })
+        Ok(Video { mp4, decoder, track_id, timescale, width, height, count, duration, keyframes, stts })
     }
 
     fn seek_sample(&self, t: f64) -> u32 {
@@ -84,7 +60,7 @@ impl Video {
             };
             let pts = sample.start_time as f64 / self.timescale as f64;
             let now = shared.clock();
-            if !catching_up && (now - pts).abs() > 1.0 {
+            if !catching_up && (now - pts).abs() > SEEK_JUMP {
                 i = self.seek_sample(now);
                 catching_up = true;
                 continue;
@@ -99,10 +75,7 @@ impl Video {
                 continue;
             }
             frame.write_rgb8(&mut rgb);
-            let pixels = rgb
-                .chunks_exact(3)
-                .map(|p| (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32)
-                .collect();
+            let pixels = to_0rgb(&rgb);
             if !wait_until(shared, pts) {
                 i -= 1;
                 continue;
@@ -126,13 +99,16 @@ pub struct Stats {
     pub dropped: u32,
 }
 
+const LATE: f64 = 0.05;
+const SEEK_JUMP: f64 = 1.0;
+
 fn is_late(shared: &Shared, pts: f64) -> bool {
-    pts < shared.clock() - 0.05
+    pts < shared.clock() - LATE
 }
 
 fn wait_until(shared: &Shared, pts: f64) -> bool {
     while shared.clock() < pts {
-        if shared.clock() < pts - 1.0 {
+        if shared.clock() < pts - SEEK_JUMP {
             return false;
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
@@ -163,6 +139,22 @@ fn keyframe_before(keyframes: &[u32], i: u32) -> u32 {
     }
 }
 
+fn to_0rgb(rgb: &[u8]) -> Vec<u32> {
+    rgb.as_chunks::<3>().0.iter().map(|&[r, g, b]| (r as u32) << 16 | (g as u32) << 8 | b as u32).collect()
+}
+
+pub fn to_annexb(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + 4 <= data.len() {
+        let len = u32::from_be_bytes([data[i], data[i + 1], data[i + 2], data[i + 3]]) as usize;
+        out.extend_from_slice(&[0, 0, 0, 1]);
+        out.extend_from_slice(&data[i + 4..(i + 4 + len).min(data.len())]);
+        i += 4 + len;
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -190,28 +182,18 @@ mod tests {
     }
 
     #[test]
+    fn packs_rgb_into_u32() {
+        assert_eq!(to_0rgb(&[0x12, 0x34, 0x56, 0xff, 0, 0]), vec![0x00123456, 0x00ff0000]);
+    }
+
+    #[test]
     fn annexb_replaces_lengths_with_start_codes() {
         let avcc = [0, 0, 0, 2, 0xAA, 0xBB, 0, 0, 0, 1, 0xcc];
-        assert_eq!(
-            to_annexb(&avcc),
-            vec![0, 0, 0, 1, 0xAA, 0xBB, 0, 0, 0, 1, 0xCC]
-        );
+        assert_eq!(to_annexb(&avcc), vec![0, 0, 0, 1, 0xAA, 0xBB, 0, 0, 0, 1, 0xCC]);
     }
 
     #[test]
     fn annexb_doesnt_panic_on_truncated_data() {
         assert_eq!(to_annexb(&[0, 0, 0, 9, 0xAA]), vec![0, 0, 0, 1, 0xAA]);
     }
-}
-
-pub fn to_annexb(data: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i + 4 <= data.len() {
-        let len = u32::from_be_bytes([data[i], data[i + 1], data[i + 2], data[i + 3]]) as usize;
-        out.extend_from_slice(&[0, 0, 0, 1]);
-        out.extend_from_slice(&data[i + 4..(i + 4 + len).min(data.len())]);
-        i += 4 + len;
-    }
-    out
 }

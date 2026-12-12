@@ -149,7 +149,7 @@ pub fn run(
     title: String,
     duration: f64,
     shared: Arc<Shared>,
-) {
+) -> anyhow::Result<()> {
     let current = vec![0; width * height];
     let mut app = App {
         window: None,
@@ -162,5 +162,6 @@ pub fn run(
         duration,
         shared,
     };
-    event_loop.run_app(&mut app).unwrap();
+    event_loop.run_app(&mut app)?;
+    Ok(())
 }

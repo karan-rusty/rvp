@@ -134,6 +134,16 @@ pub fn start_silence(s: Arc<Shared>, duration: f64) {
     });
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shared_with(chunk: Chunk) -> Arc<Shared> {
+        let s = Shared::new();
+        s.queue.lock().unwrap().push_back(chunk);
+    }
+}
+
 pub fn start_decoder(s: Arc<Shared>, path: &str) -> anyhow::Result<(u32, usize)> {
     use anyhow::Context;
     let mss = MediaSourceStream::new(Box::new(File::open(path)?), Default::default());
@@ -161,33 +171,52 @@ pub fn start_decoder(s: Arc<Shared>, path: &str) -> anyhow::Result<(u32, usize)>
         .count();
     let mut decoder = symphonia::default::get_codecs()
         .make_audio_decoder(params, &AudioDecoderOptions::default())?;
+    let audio_len = track
+        .num_frames
+        .map_or(f64::MAX, |n| n as f64 / rate as f64);
 
     // seeking moves the audio
     std::thread::spawn(move || {
+        let mut end = 0.0;
+        let mut past_end = false;
         loop {
             if let Some(t) = s.take_seek() {
                 let time = symphonia::core::units::Time::try_from_secs_f64(t).unwrap_or_default();
                 let mut q = s.queue.lock().unwrap();
-                if format
-                    .seek(
-                        SeekMode::Accurate,
-                        SeekTo::Time {
-                            time,
-                            track_id: Some(track_id),
-                        },
-                    )
-                    .is_ok()
+                q.clear();
+                end = t;
+                past_end = t >= audio_len;
+                if !past_end
+                    && format
+                        .seek(
+                            SeekMode::Accurate,
+                            SeekTo::Time {
+                                time,
+                                track_id: Some(track_id),
+                            },
+                        )
+                        .is_ok()
                 {
                     decoder.reset();
-                    q.clear();
                 }
             }
             if s.queue.lock().unwrap().len() > MAX_QUEUED {
                 std::thread::sleep(std::time::Duration::from_millis(5));
                 continue;
             }
-            let Ok(Some(packet)) = format.next_packet() else {
-                std::thread::sleep(std::time::Duration::from_millis(10));
+            let packet = if past_end {
+                None
+            } else {
+                format.next_packet().ok().flatten()
+            };
+            let Some(packet) = packet else {
+                let frames = 1024;
+                s.queue.lock().unwrap().push_back(Chunk {
+                    pts: end,
+                    data: vec![0.0; frames * channels],
+                    pos: 0,
+                });
+                end += frames as f64 / rate as f64;
                 continue;
             };
             if packet.track_id != track_id {
@@ -203,6 +232,7 @@ pub fn start_decoder(s: Arc<Shared>, path: &str) -> anyhow::Result<(u32, usize)>
                 pos: 0,
             };
             buf.copy_to_slice_interleaved(&mut chunk.data);
+            end = pts + (chunk.data.len() / channels) as f64 / rate as f64;
             s.queue.lock().unwrap().push_back(chunk);
         }
     });
